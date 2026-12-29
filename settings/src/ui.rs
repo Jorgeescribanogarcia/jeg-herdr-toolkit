@@ -249,7 +249,7 @@ impl<'a> Panel<'a> {
 
     fn apply(&mut self) {
         self.pending = None;
-        match save_and_reload(self.env, &self.settings) {
+        match save_and_reload(self.env, &self.applied, &self.settings) {
             Ok(()) => {
                 self.applied = self.settings.clone();
                 self.message = Some(("Applied.".into(), false));
@@ -1102,6 +1102,7 @@ mod tests {
             settings_dir: std::env::temp_dir(),
             config: std::env::temp_dir().join("herdr-settings-tests-no-config.toml"),
             plugin: "test".into(),
+            autostart_exe: std::env::temp_dir().join("herdr-autostart.exe"),
             herdr: &|_| Err("no herdr in tests".into()),
             publish: &|_| Ok(()),
         };
@@ -1154,6 +1155,7 @@ mod tests {
             settings_dir: std::env::temp_dir(),
             config: std::env::temp_dir().join("herdr-settings-tests-autostart-no-config.toml"),
             plugin: "test".into(),
+            autostart_exe: std::env::temp_dir().join("herdr-autostart.exe"),
             herdr: &|_| Err("no herdr in tests".into()),
             publish: &|_| Ok(()),
         };

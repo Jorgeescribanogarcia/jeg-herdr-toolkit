@@ -2,3 +2,7 @@
 name = "herdr-autostart"
 version = "0.1.0"
 edition = "2024"
+
+[dependencies]
+common = { version = "0.1.0", path = "../common" }
+toml_edit = "0.25"

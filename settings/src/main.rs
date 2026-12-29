@@ -68,6 +68,9 @@ fn panel() -> Result<(), Error> {
     };
     let publish = |s: &common::Settings| common::publish::publish(&bin, s).map_err(|e| e.to_string());
     let defaults = Command::new(&bin).arg("--default-config").output()?;
-    let env = apply::Env { settings_dir, config, plugin: plugin()?, herdr: &herdr, publish: &publish };
+    // Both binaries are installed side by side (see herdr-plugin.toml's "command" entries).
+    let autostart_exe = env::current_exe()?.with_file_name("herdr-autostart.exe");
+    let env =
+        apply::Env { settings_dir, config, plugin: plugin()?, autostart_exe, herdr: &herdr, publish: &publish };
     ui::run(&env, &String::from_utf8_lossy(&defaults.stdout))
 }

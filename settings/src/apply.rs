@@ -5,6 +5,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use autostart::herdr_config::set_resume_agents_on_restore;
+use autostart::startup;
 use common::Settings;
 use common::fs_util::write_atomic;
 use common::settings::FILE;
@@ -18,20 +20,31 @@ pub struct Env<'a> {
     /// herdr's `config.toml`.
     pub config: PathBuf,
     pub plugin: String,
+    /// The executable the Windows Startup entry runs, when autostart is turned on.
+    pub autostart_exe: PathBuf,
     /// Runs `herdr <args>` and returns its JSON reply.
     pub herdr: &'a dyn Fn(&[&str]) -> Result<Value, String>,
     /// Publishes the status icons again with the new settings.
     pub publish: &'a dyn Fn(&Settings) -> Result<(), String>,
 }
 
-pub fn save_and_reload(env: &Env, settings: &Settings) -> Result<(), String> {
+/// `previous` is what is already applied (before this change): it is only compared against
+/// `settings.autostart.enabled` to tell whether the Windows Startup entry has to be added or removed.
+pub fn save_and_reload(env: &Env, previous: &Settings, settings: &Settings) -> Result<(), String> {
     settings.validate()?;
     let settings_path = env.settings_dir.join(FILE);
     // A missing file is normal; one that exists and cannot be read is not: stop without writing,
     // because carrying on would overwrite it with a version that does not include it.
     let config_before = read_if_exists(&env.config)?;
     let settings_before = read_if_exists(&settings_path)?;
-    let new_config = herdr_config::apply(config_before.as_deref().unwrap_or_default(), settings, &env.plugin)?;
+    let mut new_config = herdr_config::apply(config_before.as_deref().unwrap_or_default(), settings, &env.plugin)?;
+
+    // Autostart runs the agents itself, so herdr's own resume-on-restart is turned off for as long as
+    // it is in charge, and handed back when it is disabled again (Task 7 Step 7's safety net).
+    let autostart_transition = (previous.autostart.enabled != settings.autostart.enabled).then_some(settings.autostart.enabled);
+    if let Some(enabling) = autostart_transition {
+        new_config = set_resume_agents_on_restore(&new_config, !enabling)?;
+    }
 
     // A copy on disk while the change lasts: if the process dies before finishing, it stays there.
     let backup = env.config.with_extension("toml.bak");
@@ -40,6 +53,11 @@ pub fn save_and_reload(env: &Env, settings: &Settings) -> Result<(), String> {
     }
 
     let result = (|| {
+        if let Some(enabling) = autostart_transition {
+            let dir = startup::startup_dir();
+            let outcome = if enabling { startup::enable(&dir, &env.autostart_exe) } else { startup::disable(&dir) };
+            outcome.map_err(|e| format!("could not update the Windows Startup entry: {e}"))?;
+        }
         settings.save(&env.settings_dir).map_err(|e| format!("could not save settings.toml: {e}"))?;
         write_atomic(&env.config, new_config.as_bytes()).map_err(|e| format!("could not write config.toml: {e}"))?;
         let reply = (env.herdr)(&["server", "reload-config"])?;
@@ -124,10 +142,11 @@ mod tests {
             settings_dir: dir.clone(),
             config: config.clone(),
             plugin: "p".into(),
+            autostart_exe: PathBuf::new(),
             herdr: &herdr,
             publish: &publish,
         };
-        let error = save_and_reload(&env, &changed()).unwrap_err();
+        let error = save_and_reload(&env, &Settings::default(), &changed()).unwrap_err();
         assert!(error.contains("bad"), "{error}");
         assert_eq!(fs::read_to_string(&config).unwrap(), CONFIG);
         assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), settings_before);
@@ -151,10 +170,11 @@ mod tests {
             settings_dir: dir.clone(),
             config: config.clone(),
             plugin: "p".into(),
+            autostart_exe: PathBuf::new(),
             herdr: &herdr,
             publish: &publish,
         };
-        save_and_reload(&env, &changed()).unwrap();
+        save_and_reload(&env, &Settings::default(), &changed()).unwrap();
         assert_eq!(calls.get(), 1);
         assert!(fs::read_to_string(&config).unwrap().starts_with("# mine\n"));
         assert!(fs::read_to_string(&config).unwrap().contains("starts_with = \"✔\""));
@@ -173,10 +193,11 @@ mod tests {
             settings_dir: dir.clone(),
             config: config.clone(),
             plugin: "p".into(),
+            autostart_exe: PathBuf::new(),
             herdr: &herdr,
             publish: &publish,
         };
-        assert!(save_and_reload(&env, &changed()).is_err());
+        assert!(save_and_reload(&env, &Settings::default(), &changed()).is_err());
         assert_eq!(fs::read(&config).unwrap(), bytes);
         assert_eq!(Settings::load(&dir).0.icons.set, "material");
     }
@@ -194,10 +215,11 @@ mod tests {
             settings_dir: dir.clone(),
             config: config.clone(),
             plugin: "p".into(),
+            autostart_exe: PathBuf::new(),
             herdr: &herdr,
             publish: &publish,
         };
-        save_and_reload(&env, &changed()).unwrap();
+        save_and_reload(&env, &Settings::default(), &changed()).unwrap();
         assert!(!backup.exists());
         let left: Vec<_> = fs::read_dir(&dir).unwrap().filter_map(Result::ok).map(|e| e.file_name()).collect();
         assert_eq!(left.len(), 2, "{left:?}"); // config.toml and settings.toml
@@ -212,12 +234,80 @@ mod tests {
             settings_dir: dir.clone(),
             config: config.clone(),
             plugin: "p".into(),
+            autostart_exe: PathBuf::new(),
             herdr: &herdr,
             publish: &publish,
         };
         let mut bad = Settings::default();
         bad.viewer.refresh_secs = 0;
-        assert!(save_and_reload(&env, &bad).is_err());
+        assert!(save_and_reload(&env, &Settings::default(), &bad).is_err());
         assert_eq!(fs::read_to_string(&config).unwrap(), CONFIG);
+    }
+
+    /// `HERDR_AUTOSTART_STARTUP_DIR` is read by `startup::startup_dir()`, a process-wide env var: the
+    /// two tests that set it must not run at the same time (cargo runs tests in threads of one process).
+    static STARTUP_DIR_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Points `HERDR_AUTOSTART_STARTUP_DIR` at a fresh temp dir for the duration of the closure, and
+    /// clears it again: `startup::startup_dir()` must never see the real Startup folder in a test.
+    fn with_startup_dir(name: &str, body: impl FnOnce(&PathBuf)) {
+        let _guard = STARTUP_DIR_ENV.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("herdr-settings-startup-dir-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        unsafe { std::env::set_var("HERDR_AUTOSTART_STARTUP_DIR", &dir) };
+        body(&dir);
+        unsafe { std::env::remove_var("HERDR_AUTOSTART_STARTUP_DIR") };
+    }
+
+    #[test]
+    fn enabling_autostart_writes_the_startup_entry_and_turns_off_resume() {
+        with_startup_dir("enable", |startup_dir| {
+            let (dir, config) = prepare("autostart-enable");
+            let herdr = |_: &[&str]| Ok(json!({"result": {"status": "applied", "diagnostics": []}}));
+            let publish = |_: &Settings| Ok(());
+            let autostart_exe = PathBuf::from(r"C:\herdr\herdr-autostart.exe");
+            let env = Env {
+                settings_dir: dir.clone(),
+                config: config.clone(),
+                plugin: "p".into(),
+                autostart_exe: autostart_exe.clone(),
+                herdr: &herdr,
+                publish: &publish,
+            };
+            let mut enabled = Settings::default();
+            enabled.autostart.enabled = true;
+            save_and_reload(&env, &Settings::default(), &enabled).unwrap();
+
+            let cmd = fs::read_to_string(startup_dir.join("herdr-autostart.cmd")).unwrap();
+            assert!(cmd.contains(r#""C:\herdr\herdr-autostart.exe""#), "{cmd}");
+            let written = fs::read_to_string(&config).unwrap();
+            assert!(written.contains("resume_agents_on_restore = false"), "{written}");
+        });
+    }
+
+    #[test]
+    fn disabling_autostart_removes_the_startup_entry_and_restores_resume() {
+        with_startup_dir("disable", |startup_dir| {
+            let (dir, config) = prepare("autostart-disable");
+            fs::write(startup_dir.join("herdr-autostart.cmd"), "\"x\"\r\n").unwrap();
+            let herdr = |_: &[&str]| Ok(json!({"result": {"status": "applied", "diagnostics": []}}));
+            let publish = |_: &Settings| Ok(());
+            let env = Env {
+                settings_dir: dir.clone(),
+                config: config.clone(),
+                plugin: "p".into(),
+                autostart_exe: PathBuf::new(),
+                herdr: &herdr,
+                publish: &publish,
+            };
+            let mut was_enabled = Settings::default();
+            was_enabled.autostart.enabled = true;
+            save_and_reload(&env, &was_enabled, &Settings::default()).unwrap();
+
+            assert!(!startup_dir.join("herdr-autostart.cmd").exists());
+            let written = fs::read_to_string(&config).unwrap();
+            assert!(written.contains("resume_agents_on_restore = true"), "{written}");
+        });
     }
 }

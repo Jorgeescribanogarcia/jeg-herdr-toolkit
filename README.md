@@ -257,7 +257,7 @@ and starts its agent in the mode you chose. Profiles are set in **Settings → A
 - **Remote control** and **Skip permissions** exist for Claude only. Remote control starts Claude with
   `--remote-control`. Skip permissions adds `--dangerously-skip-permissions`, after a warning that
   Claude Code's own flag gives it the same meaning: the agent runs without confirming anything. The
-  warning is asked once per session and is answered `y`/`Enter` to turn it on, `n`/`Esc` to leave it off.
+  warning is asked once per opening of the settings panel, and is answered `y`/`Enter` to turn it on, `n`/`Esc` to leave it off.
 
 **What enabling does.** It writes `herdr-autostart.cmd` into the Windows Startup folder, which runs
 `herdr-autostart.exe` at login, and removes an old `herdr.lnk` shortcut if there is one. It also sets
@@ -267,10 +267,9 @@ itself; herdr would otherwise resume them a second time. Disabling removes the S
 
 **At login.** The launcher starts herdr, then for each profile finds or creates its workspace and starts
 its agent. If the agent's pane shows that it failed (for example, Claude's "No conversation found to
-resume"), autostart retries once with the session picker in the same pane. If that also fails, it
+resume"), autostart retries once with the session picker in the same pane. This applies to every profile, whatever
+its configured mode (new, resume last or open picker). If that also fails, it
 sends a herdr notification for that profile, which is reported as failed, and does not retry again.
-
-## Settings panel
 
 ## Settings panel
 

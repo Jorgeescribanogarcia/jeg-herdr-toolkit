@@ -6,7 +6,7 @@ description = "Built-in plugin marketplace with automatic update checks, a git-a
 platforms = ["windows"]
 
 # A Cargo workspace: builds every executable (viewer, status icons, settings, paste, marketplace,
-# repair, vscode, notes) into target/release/.
+# repair, vscode, notes, autostart) into target/release/.
 [[build]]
 command = ["cargo", "build", "--release"]
 

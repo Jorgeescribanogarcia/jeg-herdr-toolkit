@@ -33,7 +33,13 @@ pub fn startup_dir() -> PathBuf {
 pub fn enable(dir: &Path, autostart_exe: &Path, config_dir: &Path) -> io::Result<()> {
     remove_if_exists(&dir.join(OLD_SHORTCUT_NAME))?;
     let content = format!(
-        "@echo off\r\nset HERDR_PLUGIN_CONFIG_DIR={}\r\n\"{}\"\r\n",
+        // `chcp 65001` first: `cmd.exe` otherwise reads the file using the console's active code page
+        // (often not UTF-8), which garbles a non-ASCII path (confirmed to fail under code page 850,
+        // fixed by switching to 65001, for a path containing "José" — untested live against this exact
+        // `.cmd`, same caveat as other steps here that need a real Windows login to exercise). The
+        // quoted `set "VAR=value"` form, rather than bare `set VAR=value`, keeps a `&` or other batch
+        // metacharacter in the path from being parsed as part of the command line.
+        "@echo off\r\nchcp 65001 >nul\r\nset \"HERDR_PLUGIN_CONFIG_DIR={}\"\r\n\"{}\"\r\n",
         config_dir.display(),
         autostart_exe.display()
     );
@@ -72,9 +78,10 @@ mod tests {
         assert!(!dir.join(OLD_SHORTCUT_NAME).exists());
         let content = fs::read_to_string(dir.join(CMD_NAME)).unwrap();
         assert!(content.contains(r#""C:\herdr\herdr-autostart.exe""#), "{content}");
+        assert!(content.contains("chcp 65001 >nul"), "{content}");
         assert!(
             content.contains(
-                r"set HERDR_PLUGIN_CONFIG_DIR=C:\Users\jorge\AppData\Roaming\herdr\plugins\jeg-herdr-toolkit"
+                r#"set "HERDR_PLUGIN_CONFIG_DIR=C:\Users\jorge\AppData\Roaming\herdr\plugins\jeg-herdr-toolkit""#
             ),
             "{content}"
         );

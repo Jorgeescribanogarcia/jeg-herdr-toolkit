@@ -147,9 +147,17 @@ impl AutostartEditor {
     }
 
     /// A new profile with a unique placeholder workspace and folder, so it starts out valid: the
-    /// user edits those in place instead of the panel rejecting an empty profile at once.
+    /// user edits those in place instead of the panel rejecting an empty profile at once. The
+    /// placeholder is the lowest-numbered `profile-N` not already in use, rather than one derived from
+    /// the current list length: deleting a profile and adding another must not reuse a number still
+    /// held by a profile that is still there.
     fn add_profile(&mut self) {
-        let workspace = format!("profile-{}", self.settings.profiles.len() + 1);
+        let used: std::collections::HashSet<&str> =
+            self.settings.profiles.iter().map(|p| p.workspace.as_str()).collect();
+        let workspace = (1..)
+            .map(|n| format!("profile-{n}"))
+            .find(|candidate| !used.contains(candidate.as_str()))
+            .expect("an infinite sequence of candidates always finds one not in a finite used set");
         self.settings.profiles.push(Profile {
             workspace,
             folder: ".".into(),
@@ -181,7 +189,7 @@ struct Panel<'a> {
     pending: Option<Instant>,
     quit: bool,
     /// Whether the warning for turning `skip_permissions` on has already been shown and accepted
-    /// once this session (the brief asks for the warning once per session, not once per profile).
+    /// once this session, so it is shown once per session rather than once per profile.
     skip_permissions_warned: bool,
     // Where each part was drawn in the last frame, to know what the mouse hits.
     menu_area: Cell<Rect>,
@@ -883,8 +891,10 @@ impl<'a> Panel<'a> {
             .into_iter()
             .enumerate()
             .map(|(i, (name, value))| {
-                let line =
-                    Line::from(vec![Span::styled(format!("  {name:<20}", name = name), Style::new().fg(TEXT)), Span::raw(value)]);
+                let line = Line::from(vec![
+                    Span::styled(format!("  {name:<20}", name = name), Style::new().fg(TEXT)),
+                    Span::raw(value),
+                ]);
                 if i == row { line.style(Style::new().bg(SELECTION_BG)) } else { line }
             })
             .collect();
@@ -1006,6 +1016,19 @@ mod autostart_panel_tests {
     }
 
     #[test]
+    fn autostart_panel_add_profile_after_delete_reuses_the_lowest_free_number() {
+        let mut e = AutostartEditor { settings: AutostartSettings::default() };
+        e.add_profile(); // profile-1
+        e.add_profile(); // profile-2
+        e.remove_profile(0); // drops profile-1; profile-2 remains at index 0
+        e.add_profile();
+
+        let workspaces: Vec<_> = e.settings.profiles.iter().map(|p| p.workspace.clone()).collect();
+        assert_eq!(workspaces, vec!["profile-2".to_string(), "profile-1".to_string()]);
+        assert!(common::autostart::validate(&e.settings.profiles).is_ok());
+    }
+
+    #[test]
     fn autostart_panel_remove_profile_drops_only_that_index() {
         let mut e = AutostartEditor { settings: AutostartSettings::default() };
         e.add_profile();
@@ -1112,17 +1135,10 @@ mod tests {
             terminal.draw(|f| panel.draw(f)).unwrap();
             terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect()
         };
-        for (section, first_row) in [
-            "Style",
-            "Working",
-            "Popup width",
-            "Viewer on the right",
-            "Check at startup",
-            "Todo header",
-            "Enabled",
-        ]
-        .into_iter()
-        .enumerate()
+        for (section, first_row) in
+            ["Style", "Working", "Popup width", "Viewer on the right", "Check at startup", "Todo header", "Enabled"]
+                .into_iter()
+                .enumerate()
         {
             panel.go_to_section(section);
             let text = screen(&panel);
@@ -1196,7 +1212,8 @@ mod tests {
         press(&mut panel, KeyCode::Char('y'));
         assert!(panel.settings.autostart.profiles[0].skip_permissions);
 
-        // Switching the agent away from Claude clears both Claude-only flags, matching Task 5's rule.
+        // Switching the agent away from Claude clears both Claude-only flags: they only make sense
+        // for Claude, so keeping them set for another agent would be stale state.
         press(&mut panel, KeyCode::Up); // row 4: remote control
         press(&mut panel, KeyCode::Up); // row 3: mode
         press(&mut panel, KeyCode::Up); // row 2: agent

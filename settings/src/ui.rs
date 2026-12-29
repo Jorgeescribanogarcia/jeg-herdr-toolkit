@@ -7,6 +7,7 @@ use std::fs;
 use std::io;
 use std::time::{Duration, Instant};
 
+use common::autostart::{Agent, AutostartSettings, Mode as AutostartMode, Profile};
 use common::publish::label;
 use common::settings::{CHECK_INTERVALS, Color as SettingsColor, Marketplace, Sort};
 use common::{ICON_SETS, Settings, State, theme};
@@ -51,7 +52,7 @@ fn suggestions() -> Vec<char> {
     all
 }
 
-const SECTIONS: [&str; 6] = ["Icons", "Colours", "Viewer", "Shortcuts", "Marketplace", "Notes"];
+const SECTIONS: [&str; 7] = ["Icons", "Colours", "Viewer", "Shortcuts", "Marketplace", "Notes", "Autostart"];
 const SHORTCUTS: [&str; 8] = [
     "Viewer on the right",
     "Viewer popup",
@@ -79,6 +80,16 @@ enum Mode {
         with_prefix: bool,
         candidate: Option<String>,
     },
+    /// Editing one autostart profile's fields (workspace, folder, agent, mode, and, for Claude,
+    /// remote control and skipping permissions).
+    Profile {
+        index: usize,
+        row: usize,
+    },
+    /// Confirming that `skip_permissions` really should go on, before it does.
+    ConfirmSkipPermissions {
+        index: usize,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -86,6 +97,74 @@ enum Field {
     Glyph(State),
     Color(State),
     TodoHeader,
+    ProfileWorkspace(usize),
+    ProfileFolder(usize),
+}
+
+/// How many fields a profile's sub-editor shows: the two Claude-only ones are hidden for any other
+/// agent, matching `common::autostart::validate`'s rule instead of letting the UI build a state it rejects.
+fn profile_field_rows(agent: Agent) -> usize {
+    if agent == Agent::Claude { 6 } else { 4 }
+}
+
+fn cycle_agent(agent: Agent, step: i32) -> Agent {
+    const ALL: [Agent; 3] = [Agent::Claude, Agent::Codex, Agent::Agy];
+    let i = ALL.iter().position(|&a| a == agent).unwrap_or(0);
+    ALL[(i as i32 + step).rem_euclid(ALL.len() as i32) as usize]
+}
+
+fn cycle_mode(mode: AutostartMode, step: i32) -> AutostartMode {
+    const ALL: [AutostartMode; 3] = [AutostartMode::ResumeLast, AutostartMode::OpenPicker, AutostartMode::New];
+    let i = ALL.iter().position(|&m| m == mode).unwrap_or(0);
+    ALL[(i as i32 + step).rem_euclid(ALL.len() as i32) as usize]
+}
+
+fn agent_label(agent: Agent) -> &'static str {
+    match agent {
+        Agent::Claude => "claude",
+        Agent::Codex => "codex",
+        Agent::Agy => "agy",
+    }
+}
+
+fn mode_label(mode: AutostartMode) -> &'static str {
+    match mode {
+        AutostartMode::ResumeLast => "resume last",
+        AutostartMode::OpenPicker => "open picker",
+        AutostartMode::New => "new",
+    }
+}
+
+/// Pure editing operations on the autostart profile list, wrapped so they can be tested without a
+/// terminal (same pattern as the other sections' pure helpers).
+struct AutostartEditor {
+    settings: AutostartSettings,
+}
+
+impl AutostartEditor {
+    fn toggle_enabled(&mut self) {
+        self.settings.enabled = !self.settings.enabled;
+    }
+
+    /// A new profile with a unique placeholder workspace and folder, so it starts out valid: the
+    /// user edits those in place instead of the panel rejecting an empty profile at once.
+    fn add_profile(&mut self) {
+        let workspace = format!("profile-{}", self.settings.profiles.len() + 1);
+        self.settings.profiles.push(Profile {
+            workspace,
+            folder: ".".into(),
+            agent: Agent::Claude,
+            mode: AutostartMode::New,
+            remote_control: false,
+            skip_permissions: false,
+        });
+    }
+
+    fn remove_profile(&mut self, index: usize) {
+        if index < self.settings.profiles.len() {
+            self.settings.profiles.remove(index);
+        }
+    }
 }
 
 struct Panel<'a> {
@@ -101,6 +180,9 @@ struct Panel<'a> {
     message: Option<(String, bool)>,
     pending: Option<Instant>,
     quit: bool,
+    /// Whether the warning for turning `skip_permissions` on has already been shown and accepted
+    /// once this session (the brief asks for the warning once per session, not once per profile).
+    skip_permissions_warned: bool,
     // Where each part was drawn in the last frame, to know what the mouse hits.
     menu_area: Cell<Rect>,
     options_area: Cell<Rect>,
@@ -138,6 +220,7 @@ impl<'a> Panel<'a> {
             message: None,
             pending: None,
             quit: false,
+            skip_permissions_warned: false,
             menu_area: Cell::default(),
             options_area: Cell::default(),
         }
@@ -202,6 +285,8 @@ impl<'a> Panel<'a> {
             3 => SHORTCUTS.len(),
             4 => MARKETPLACE_ROWS.len(),
             5 => NOTES_ROWS.len(),
+            // "Enabled", one row per profile, and the "Add profile" row.
+            6 => 2 + self.settings.autostart.profiles.len(),
             section => unreachable!("there is no section {section}"),
         }
     }
@@ -213,6 +298,8 @@ impl<'a> Panel<'a> {
             Mode::Normal => self.normal_key(k),
             Mode::Typing { field, text } => self.typing_key(k, field, text),
             Mode::Capturing { which, with_prefix, candidate } => self.capturing_key(k, which, with_prefix, candidate),
+            Mode::Profile { index, row } => self.profile_key(k, index, row),
+            Mode::ConfirmSkipPermissions { index } => self.confirm_skip_key(k, index),
         }
     }
 
@@ -225,7 +312,7 @@ impl<'a> Panel<'a> {
             KeyCode::Down | KeyCode::Char('j') => self.row = (self.row + 1).min(last),
             KeyCode::Tab => self.go_to_section((self.section + 1) % SECTIONS.len()),
             KeyCode::BackTab => self.go_to_section((self.section + SECTIONS.len() - 1) % SECTIONS.len()),
-            KeyCode::Char(c @ '1'..='6') => self.go_to_section(c as usize - '1' as usize),
+            KeyCode::Char(c @ '1'..='7') => self.go_to_section(c as usize - '1' as usize),
             KeyCode::Left | KeyCode::Char('h') => self.adjust(-1),
             KeyCode::Right | KeyCode::Char('l') => self.adjust(1),
             KeyCode::Enter => self.edit(),
@@ -334,6 +421,11 @@ impl<'a> Panel<'a> {
             (2, 3) => self.change(|s| s.viewer.show_ignored = !s.viewer.show_ignored),
             (2, 4) => self.change(|s| s.viewer.refresh_secs = add(s.viewer.refresh_secs as u8, step, 1, 60).into()),
             (4, row) => self.change(|s| adjust_marketplace(&mut s.marketplace, row, step)),
+            (6, 0) => self.change(|s| {
+                let mut e = AutostartEditor { settings: std::mem::take(&mut s.autostart) };
+                e.toggle_enabled();
+                s.autostart = e.settings;
+            }),
             _ => {}
         }
     }
@@ -348,6 +440,16 @@ impl<'a> Panel<'a> {
             (3, which) => Mode::Capturing { which, with_prefix: true, candidate: None },
             // The only free text: typing starts from what there is, to correct it instead of retyping it.
             (5, _) => Mode::Typing { field: Field::TodoHeader, text: self.settings.notes.todo_header.clone() },
+            (6, 0) => return self.adjust(1),
+            (6, row) if row == self.settings.autostart.profiles.len() + 1 => {
+                self.change(|s| {
+                    let mut e = AutostartEditor { settings: std::mem::take(&mut s.autostart) };
+                    e.add_profile();
+                    s.autostart = e.settings;
+                });
+                return;
+            }
+            (6, row) => Mode::Profile { index: row - 1, row: 0 },
             (section, _) => unreachable!("there is no section {section}"),
         };
     }
@@ -369,6 +471,15 @@ impl<'a> Panel<'a> {
             }
             (4, row) => self.change(|s| reset_marketplace(&mut s.marketplace, row)),
             (5, _) => self.change(|s| s.notes.todo_header.clear()),
+            (6, row) if row >= 1 && row <= self.settings.autostart.profiles.len() => {
+                let index = row - 1;
+                self.change(|s| {
+                    let mut e = AutostartEditor { settings: std::mem::take(&mut s.autostart) };
+                    e.remove_profile(index);
+                    s.autostart = e.settings;
+                });
+                self.row = self.row.min(self.rows().saturating_sub(1));
+            }
             _ => {}
         }
     }
@@ -395,6 +506,22 @@ impl<'a> Panel<'a> {
                         });
                     }
                     Field::TodoHeader => self.change(|s| s.notes.todo_header = text.trim().to_string()),
+                    Field::ProfileWorkspace(index) => {
+                        self.change(|s| {
+                            if let Some(p) = s.autostart.profiles.get_mut(index) {
+                                p.workspace = text.trim().to_string();
+                            }
+                        });
+                        self.mode = Mode::Profile { index, row: 0 };
+                    }
+                    Field::ProfileFolder(index) => {
+                        self.change(|s| {
+                            if let Some(p) = s.autostart.profiles.get_mut(index) {
+                                p.folder = text.trim().to_string();
+                            }
+                        });
+                        self.mode = Mode::Profile { index, row: 1 };
+                    }
                 }
                 return;
             }
@@ -430,6 +557,114 @@ impl<'a> Panel<'a> {
         clashes(shortcut, &config, self.defaults, &self.env.plugin)
     }
 
+    fn profile(&self, index: usize) -> Option<&Profile> {
+        self.settings.autostart.profiles.get(index)
+    }
+
+    fn profile_key(&mut self, k: KeyEvent, index: usize, row: usize) {
+        let last = self.profile(index).map_or(0, |p| profile_field_rows(p.agent) - 1);
+        match k.code {
+            KeyCode::Esc | KeyCode::Char('q') => return,
+            KeyCode::Up | KeyCode::Char('k') => self.mode = Mode::Profile { index, row: row.saturating_sub(1) },
+            KeyCode::Down | KeyCode::Char('j') => self.mode = Mode::Profile { index, row: (row + 1).min(last) },
+            KeyCode::Left | KeyCode::Char('h') => self.profile_adjust(index, row, -1),
+            KeyCode::Right | KeyCode::Char('l') => self.profile_adjust(index, row, 1),
+            KeyCode::Enter => self.profile_edit(index, row),
+            _ => self.mode = Mode::Profile { index, row },
+        }
+    }
+
+    /// ←→ on a profile's sub-editor row.
+    fn profile_adjust(&mut self, index: usize, row: usize, step: i32) {
+        match row {
+            2 => {
+                let next = cycle_agent(self.profile(index).map_or(Agent::Claude, |p| p.agent), step);
+                self.change(|s| {
+                    if let Some(p) = s.autostart.profiles.get_mut(index) {
+                        p.agent = next;
+                        if next != Agent::Claude {
+                            p.remote_control = false;
+                            p.skip_permissions = false;
+                        }
+                    }
+                });
+                self.mode = Mode::Profile { index, row };
+            }
+            3 => {
+                let next = cycle_mode(self.profile(index).map_or(AutostartMode::New, |p| p.mode), step);
+                self.change(|s| {
+                    if let Some(p) = s.autostart.profiles.get_mut(index) {
+                        p.mode = next;
+                    }
+                });
+                self.mode = Mode::Profile { index, row };
+            }
+            4 => {
+                self.change(|s| {
+                    if let Some(p) = s.autostart.profiles.get_mut(index) {
+                        p.remote_control = !p.remote_control;
+                    }
+                });
+                self.mode = Mode::Profile { index, row };
+            }
+            5 => self.toggle_skip_permissions(index),
+            _ => self.mode = Mode::Profile { index, row },
+        }
+    }
+
+    /// Enter on a profile's sub-editor row: free text opens typing, everything else is the same as ←→.
+    fn profile_edit(&mut self, index: usize, row: usize) {
+        match row {
+            0 => {
+                let text = self.profile(index).map_or_else(String::new, |p| p.workspace.clone());
+                self.mode = Mode::Typing { field: Field::ProfileWorkspace(index), text };
+            }
+            1 => {
+                let text = self.profile(index).map_or_else(String::new, |p| p.folder.clone());
+                self.mode = Mode::Typing { field: Field::ProfileFolder(index), text };
+            }
+            row => self.profile_adjust(index, row, 1),
+        }
+    }
+
+    /// Turning `skip_permissions` off never needs a confirmation; turning it on does, once per session.
+    fn toggle_skip_permissions(&mut self, index: usize) {
+        let currently_on = self.profile(index).is_some_and(|p| p.skip_permissions);
+        if currently_on {
+            self.change(|s| {
+                if let Some(p) = s.autostart.profiles.get_mut(index) {
+                    p.skip_permissions = false;
+                }
+            });
+            self.mode = Mode::Profile { index, row: 5 };
+        } else if self.skip_permissions_warned {
+            self.change(|s| {
+                if let Some(p) = s.autostart.profiles.get_mut(index) {
+                    p.skip_permissions = true;
+                }
+            });
+            self.mode = Mode::Profile { index, row: 5 };
+        } else {
+            self.mode = Mode::ConfirmSkipPermissions { index };
+        }
+    }
+
+    fn confirm_skip_key(&mut self, k: KeyEvent, index: usize) {
+        match k.code {
+            KeyCode::Char('y') | KeyCode::Enter => {
+                self.skip_permissions_warned = true;
+                self.change(|s| {
+                    if let Some(p) = s.autostart.profiles.get_mut(index) {
+                        p.skip_permissions = true;
+                    }
+                });
+                self.mode = Mode::Profile { index, row: 5 };
+            }
+            KeyCode::Char('n') | KeyCode::Esc => self.mode = Mode::Profile { index, row: 5 },
+            _ => self.mode = Mode::ConfirmSkipPermissions { index },
+        }
+    }
+
     // --- Drawing ------------------------------------------------------------------------------
 
     fn draw(&self, f: &mut Frame) {
@@ -455,7 +690,11 @@ impl<'a> Panel<'a> {
             })
             .collect();
         f.render_widget(Paragraph::new(lines).block(Block::new().borders(Borders::RIGHT).border_style(DIM)), menu);
-        self.draw_options(f, options);
+        match self.mode {
+            Mode::Profile { index, row } => self.draw_profile_editor(f, options, index, row),
+            Mode::ConfirmSkipPermissions { index } => self.draw_profile_editor(f, options, index, 5),
+            _ => self.draw_options(f, options),
+        }
 
         let (text, color) = match (&self.mode, &self.message) {
             (Mode::Typing { field: Field::Glyph(_), text }, _) => {
@@ -470,6 +709,22 @@ impl<'a> Panel<'a> {
                 let tail: String = text.chars().skip(text.chars().count().saturating_sub(room)).collect();
                 (format!(" Todo header: {tail}▏  ⏎ accept  Esc cancel"), ACCENT)
             }
+            (Mode::Typing { field: Field::ProfileWorkspace(_), text }, _) => {
+                (format!(" Workspace label: {text}▏  ⏎ accept  Esc cancel"), ACCENT)
+            }
+            (Mode::Typing { field: Field::ProfileFolder(_), text }, _) => {
+                (format!(" Folder the agent opens in: {text}▏  ⏎ accept  Esc cancel"), ACCENT)
+            }
+            (Mode::ConfirmSkipPermissions { .. }, _) => (
+                " ⚠ Like Claude Code's own --dangerously-skip-permissions: the agent runs without confirming \
+                 anything. Turn it on? y/⏎ yes · n/Esc no"
+                    .into(),
+                ERROR,
+            ),
+            (Mode::Profile { .. }, _) => (
+                " Autostart profile · ↑↓ field · ←→ change · ⏎ edit/change · Esc back to the list".into(),
+                DIM,
+            ),
             (Mode::Capturing { with_prefix, candidate, .. }, _) => {
                 // Before any key is pressed it says whether the prefix will be used; after, the shortcut shows it.
                 let before = match (candidate.is_some(), *with_prefix) {
@@ -555,6 +810,18 @@ impl<'a> Panel<'a> {
                 "" => Span::styled("(none)", Style::new().fg(DIM)),
                 header => Span::raw(header.to_string()),
             }]),
+            6 => {
+                values.push(vec![Span::raw(if s.autostart.enabled { "on" } else { "off" })]);
+                for p in &s.autostart.profiles {
+                    values.push(vec![Span::raw(format!(
+                        "{} — {} — {}",
+                        p.workspace,
+                        agent_label(p.agent),
+                        mode_label(p.mode)
+                    ))]);
+                }
+                values.push(vec![Span::styled("⏎ to add", Style::new().fg(DIM))]);
+            }
             section => unreachable!("there is no section {section}"),
         }
         let names: Vec<String> = match self.section {
@@ -566,6 +833,10 @@ impl<'a> Panel<'a> {
             3 => SHORTCUTS.map(String::from).to_vec(),
             4 => MARKETPLACE_ROWS.map(String::from).to_vec(),
             5 => NOTES_ROWS.map(String::from).to_vec(),
+            6 => std::iter::once("Enabled".to_string())
+                .chain((1..=s.autostart.profiles.len()).map(|i| format!("Profile {i}")))
+                .chain(std::iter::once("Add profile".to_string()))
+                .collect(),
             section => unreachable!("there is no section {section}"),
         };
         let mut lines: Vec<Line> = names
@@ -591,6 +862,32 @@ impl<'a> Panel<'a> {
             }
             lines.push(Line::from(sample));
         }
+        f.render_widget(Paragraph::new(lines), area.inner(ratatui::layout::Margin::new(1, 0)));
+    }
+
+    /// The sub-editor for one autostart profile: its five fields, two of them hidden for anything
+    /// but Claude (`profile_field_rows`).
+    fn draw_profile_editor(&self, f: &mut Frame, area: Rect, index: usize, row: usize) {
+        let Some(p) = self.settings.autostart.profiles.get(index) else { return };
+        let mut rows = vec![
+            ("Workspace".to_string(), p.workspace.clone()),
+            ("Folder".to_string(), p.folder.clone()),
+            ("Agent".to_string(), format!("◀ {} ▶", agent_label(p.agent))),
+            ("Mode".to_string(), format!("◀ {} ▶", mode_label(p.mode))),
+        ];
+        if p.agent == Agent::Claude {
+            rows.push(("Remote control".to_string(), if p.remote_control { "on".into() } else { "off".into() }));
+            rows.push(("Skip permissions".to_string(), if p.skip_permissions { "on".into() } else { "off".into() }));
+        }
+        let lines: Vec<Line> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, value))| {
+                let line =
+                    Line::from(vec![Span::styled(format!("  {name:<20}", name = name), Style::new().fg(TEXT)), Span::raw(value)]);
+                if i == row { line.style(Style::new().bg(SELECTION_BG)) } else { line }
+            })
+            .collect();
         f.render_widget(Paragraph::new(lines), area.inner(ratatui::layout::Margin::new(1, 0)));
     }
 }
@@ -677,6 +974,67 @@ fn parse_glyph(text: &str) -> Option<char> {
 }
 
 #[cfg(test)]
+mod autostart_panel_tests {
+    use super::*;
+
+    #[test]
+    fn autostart_panel_toggle_enabled_flips_the_flag() {
+        let mut e = AutostartEditor { settings: AutostartSettings::default() };
+        assert!(!e.settings.enabled);
+        e.toggle_enabled();
+        assert!(e.settings.enabled);
+        e.toggle_enabled();
+        assert!(!e.settings.enabled);
+    }
+
+    #[test]
+    fn autostart_panel_add_profile_appends_a_valid_claude_new_profile() {
+        let mut e = AutostartEditor { settings: AutostartSettings::default() };
+        e.add_profile();
+        assert_eq!(e.settings.profiles.len(), 1);
+        let p = &e.settings.profiles[0];
+        assert_eq!(p.agent, Agent::Claude);
+        assert_eq!(p.mode, AutostartMode::New);
+        assert!(!p.workspace.trim().is_empty());
+        assert!(!p.folder.trim().is_empty());
+        assert!(common::autostart::validate(&e.settings.profiles).is_ok());
+
+        e.add_profile();
+        assert_eq!(e.settings.profiles.len(), 2);
+        assert_ne!(e.settings.profiles[0].workspace, e.settings.profiles[1].workspace);
+        assert!(common::autostart::validate(&e.settings.profiles).is_ok());
+    }
+
+    #[test]
+    fn autostart_panel_remove_profile_drops_only_that_index() {
+        let mut e = AutostartEditor { settings: AutostartSettings::default() };
+        e.add_profile();
+        e.add_profile();
+        let kept = e.settings.profiles[1].workspace.clone();
+        e.remove_profile(0);
+        assert_eq!(e.settings.profiles.len(), 1);
+        assert_eq!(e.settings.profiles[0].workspace, kept);
+    }
+
+    #[test]
+    fn autostart_panel_remove_profile_out_of_range_is_a_no_op() {
+        let mut e = AutostartEditor { settings: AutostartSettings::default() };
+        e.add_profile();
+        e.remove_profile(5);
+        assert_eq!(e.settings.profiles.len(), 1);
+    }
+
+    #[test]
+    fn cycling_agent_and_mode_wraps_both_ways() {
+        assert_eq!(cycle_agent(Agent::Claude, 1), Agent::Codex);
+        assert_eq!(cycle_agent(Agent::Agy, 1), Agent::Claude);
+        assert_eq!(cycle_agent(Agent::Claude, -1), Agent::Agy);
+        assert_eq!(cycle_mode(AutostartMode::New, 1), AutostartMode::ResumeLast);
+        assert_eq!(cycle_mode(AutostartMode::ResumeLast, -1), AutostartMode::New);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -753,10 +1111,17 @@ mod tests {
             terminal.draw(|f| panel.draw(f)).unwrap();
             terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect()
         };
-        for (section, first_row) in
-            ["Style", "Working", "Popup width", "Viewer on the right", "Check at startup", "Todo header"]
-                .into_iter()
-                .enumerate()
+        for (section, first_row) in [
+            "Style",
+            "Working",
+            "Popup width",
+            "Viewer on the right",
+            "Check at startup",
+            "Todo header",
+            "Enabled",
+        ]
+        .into_iter()
+        .enumerate()
         {
             panel.go_to_section(section);
             let text = screen(&panel);
@@ -781,5 +1146,67 @@ mod tests {
         assert_eq!(panel.settings.notes.todo_header, "Do these");
         press(&mut panel, KeyCode::Delete);
         assert_eq!(panel.settings.notes.todo_header, "");
+    }
+
+    #[test]
+    fn autostart_section_add_edit_confirm_and_remove_a_profile() {
+        let env = Env {
+            settings_dir: std::env::temp_dir(),
+            config: std::env::temp_dir().join("herdr-settings-tests-autostart-no-config.toml"),
+            plugin: "test".into(),
+            herdr: &|_| Err("no herdr in tests".into()),
+            publish: &|_| Ok(()),
+        };
+        let mut panel = Panel::new(&env, "", Settings::default());
+        let press = |panel: &mut Panel, code| panel.key(KeyEvent::new(code, KeyModifiers::NONE));
+
+        panel.go_to_section(6);
+        assert_eq!(panel.rows(), 2); // Enabled + Add profile, no profiles yet.
+
+        // Add a profile (the only other row so far, "Add profile") and open its sub-editor: the new
+        // profile takes the row the control was on, since it is inserted right before it.
+        press(&mut panel, KeyCode::Down); // row 1: Add profile
+        press(&mut panel, KeyCode::Enter);
+        assert_eq!(panel.settings.autostart.profiles.len(), 1);
+        press(&mut panel, KeyCode::Enter); // row 1 is now the new profile: open its sub-editor
+        assert!(matches!(panel.mode, Mode::Profile { index: 0, row: 0 }));
+        press(&mut panel, KeyCode::Enter); // row 0 (workspace): start typing
+
+        // Rename the workspace: clear the "profile-1" placeholder, then type the real label.
+        for _ in 0.."profile-1".len() {
+            press(&mut panel, KeyCode::Backspace);
+        }
+        for c in "api".chars() {
+            press(&mut panel, KeyCode::Char(c));
+        }
+        press(&mut panel, KeyCode::Enter);
+        assert_eq!(panel.settings.autostart.profiles[0].workspace, "api");
+
+        // Move to the skip-permissions row (Claude by default) and turn it on: first attempt opens
+        // the confirmation instead of toggling it.
+        press(&mut panel, KeyCode::Down); // row 1: folder
+        press(&mut panel, KeyCode::Down); // row 2: agent
+        press(&mut panel, KeyCode::Down); // row 3: mode
+        press(&mut panel, KeyCode::Down); // row 4: remote control
+        press(&mut panel, KeyCode::Down); // row 5: skip permissions
+        press(&mut panel, KeyCode::Right);
+        assert!(!panel.settings.autostart.profiles[0].skip_permissions, "must not toggle before confirming");
+        press(&mut panel, KeyCode::Char('y'));
+        assert!(panel.settings.autostart.profiles[0].skip_permissions);
+
+        // Switching the agent away from Claude clears both Claude-only flags, matching Task 5's rule.
+        press(&mut panel, KeyCode::Up); // row 4: remote control
+        press(&mut panel, KeyCode::Up); // row 3: mode
+        press(&mut panel, KeyCode::Up); // row 2: agent
+        press(&mut panel, KeyCode::Right); // Codex
+        assert_eq!(panel.settings.autostart.profiles[0].agent, Agent::Codex);
+        assert!(!panel.settings.autostart.profiles[0].skip_permissions);
+        assert!(!panel.settings.autostart.profiles[0].remote_control);
+
+        // Back to the list and remove the profile.
+        press(&mut panel, KeyCode::Esc);
+        assert_eq!(panel.section, 6);
+        press(&mut panel, KeyCode::Backspace);
+        assert!(panel.settings.autostart.profiles.is_empty());
     }
 }

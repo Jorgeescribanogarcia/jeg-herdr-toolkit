@@ -7,9 +7,11 @@
 //! configured profile with `herdr_autostart::launch::run_with_fallback`.
 
 use std::env;
-use std::path::PathBuf;
+use std::fs::OpenOptions;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::settings::Settings;
 use herdr_autostart::launch::{self, ProfileResult};
@@ -74,14 +76,26 @@ fn main() -> ExitCode {
     }
 
     for result in launch::run_with_fallback(&herdr, &settings.autostart.profiles) {
-        match result {
-            ProfileResult::Started { workspace } => println!("herdr-autostart: started “{workspace}”"),
-            ProfileResult::Failed { workspace, error } => {
-                println!("herdr-autostart: “{workspace}” failed: {error}")
-            }
+        let line = match &result {
+            ProfileResult::Started { workspace } => format!("started “{workspace}”"),
+            ProfileResult::Failed { workspace, error } => format!("“{workspace}” failed: {error}"),
+        };
+        println!("herdr-autostart: {line}");
+        if let Err(e) = append_log(&config_dir, &line) {
+            eprintln!("herdr-autostart: could not write to autostart.log: {e}");
         }
     }
     ExitCode::SUCCESS
+}
+
+const LOG_NAME: &str = "autostart.log";
+
+/// Appends one timestamped line to `<config_dir>/autostart.log`, so a failed login's results are
+/// still visible afterwards, not only wherever herdr's own interface happens to route stdout.
+fn append_log(config_dir: &Path, line: &str) -> std::io::Result<()> {
+    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let mut file = OpenOptions::new().create(true).append(true).open(config_dir.join(LOG_NAME))?;
+    writeln!(file, "[{timestamp}] {line}")
 }
 
 /// What to do next while polling for herdr to be up, given whether the last probe succeeded and how
@@ -156,5 +170,22 @@ mod tests {
         assert!(resolve_config_dir(None).is_err());
         assert!(resolve_config_dir(Some(PathBuf::new())).is_err());
         assert!(resolve_config_dir(Some(PathBuf::from("relative/path"))).is_err());
+    }
+
+    #[test]
+    fn test_append_log_appends_a_timestamped_line_per_call() {
+        let dir = std::env::temp_dir().join(format!("herdr-autostart-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        append_log(&dir, "started “dev”").unwrap();
+        append_log(&dir, "“web” failed: pane not found").unwrap();
+
+        let content = std::fs::read_to_string(dir.join(LOG_NAME)).unwrap();
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(lines.len(), 2, "{content}");
+        assert!(lines[0].ends_with("started “dev”"), "{content}");
+        assert!(lines[1].ends_with("“web” failed: pane not found"), "{content}");
+        assert!(lines[0].starts_with('['), "{content}");
     }
 }

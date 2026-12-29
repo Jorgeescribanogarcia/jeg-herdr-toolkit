@@ -40,8 +40,10 @@ pub fn save_and_reload(env: &Env, previous: &Settings, settings: &Settings) -> R
     let mut new_config = herdr_config::apply(config_before.as_deref().unwrap_or_default(), settings, &env.plugin)?;
 
     // Autostart runs the agents itself, so herdr's own resume-on-restart is turned off for as long as
-    // it is in charge, and handed back when it is disabled again (Task 7 Step 7's safety net).
-    let autostart_transition = (previous.autostart.enabled != settings.autostart.enabled).then_some(settings.autostart.enabled);
+    // it is in charge, and handed back when it is disabled again: otherwise both would try to resume
+    // the same agents on the next restart.
+    let autostart_transition =
+        (previous.autostart.enabled != settings.autostart.enabled).then_some(settings.autostart.enabled);
     if let Some(enabling) = autostart_transition {
         new_config = set_resume_agents_on_restore(&new_config, !enabling)?;
     }
@@ -53,6 +55,18 @@ pub fn save_and_reload(env: &Env, previous: &Settings, settings: &Settings) -> R
     }
 
     let result = (|| {
+        settings.save(&env.settings_dir).map_err(|e| format!("could not save settings.toml: {e}"))?;
+        write_atomic(&env.config, new_config.as_bytes()).map_err(|e| format!("could not write config.toml: {e}"))?;
+        let reply = (env.herdr)(&["server", "reload-config"])?;
+        let result = &reply["result"];
+        let diagnostics = result["diagnostics"].as_array().cloned().unwrap_or_default();
+        if result["status"].as_str() != Some("applied") || !diagnostics.is_empty() {
+            return Err(format!("herdr did not accept the configuration: {}", Value::Array(diagnostics)));
+        }
+        // Last, and only once the settings/config save above is already accepted: if anything earlier
+        // fails and rolls back, the Startup folder is never touched and stays consistent with the
+        // (rolled-back) `enabled` value, instead of a rejected save leaving the Startup entry and
+        // `enabled` disagreeing with each other.
         if let Some(enabling) = autostart_transition {
             let dir = startup::startup_dir();
             let outcome = if enabling {
@@ -61,14 +75,6 @@ pub fn save_and_reload(env: &Env, previous: &Settings, settings: &Settings) -> R
                 startup::disable(&dir)
             };
             outcome.map_err(|e| format!("could not update the Windows Startup entry: {e}"))?;
-        }
-        settings.save(&env.settings_dir).map_err(|e| format!("could not save settings.toml: {e}"))?;
-        write_atomic(&env.config, new_config.as_bytes()).map_err(|e| format!("could not write config.toml: {e}"))?;
-        let reply = (env.herdr)(&["server", "reload-config"])?;
-        let result = &reply["result"];
-        let diagnostics = result["diagnostics"].as_array().cloned().unwrap_or_default();
-        if result["status"].as_str() != Some("applied") || !diagnostics.is_empty() {
-            return Err(format!("herdr did not accept the configuration: {}", Value::Array(diagnostics)));
         }
         Ok(())
     })();
@@ -287,6 +293,34 @@ mod tests {
             assert!(cmd.contains(r#""C:\herdr\herdr-autostart.exe""#), "{cmd}");
             let written = fs::read_to_string(&config).unwrap();
             assert!(written.contains("resume_agents_on_restore = false"), "{written}");
+        });
+    }
+
+    #[test]
+    fn a_rejected_reload_while_enabling_autostart_never_touches_the_startup_entry() {
+        with_startup_dir("rejected-enable", |startup_dir| {
+            let (dir, config) = prepare("autostart-enable-rejected");
+            let herdr = |_: &[&str]| Ok(json!({"result": {"status": "applied", "diagnostics": [{"message": "bad"}]}}));
+            let publish = |_: &Settings| Ok(());
+            let autostart_exe = PathBuf::from(r"C:\herdr\herdr-autostart.exe");
+            let env = Env {
+                settings_dir: dir.clone(),
+                config: config.clone(),
+                plugin: "p".into(),
+                autostart_exe,
+                herdr: &herdr,
+                publish: &publish,
+            };
+            let mut enabled = Settings::default();
+            enabled.autostart.enabled = true;
+
+            let error = save_and_reload(&env, &Settings::default(), &enabled).unwrap_err();
+
+            assert!(error.contains("bad"), "{error}");
+            // The rejected save left `enabled` rolled back to false, and the Startup folder was never
+            // touched to begin with: the two agree.
+            assert!(!startup_dir.join("herdr-autostart.cmd").exists());
+            assert!(!Settings::load(&dir).0.autostart.enabled);
         });
     }
 

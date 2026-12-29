@@ -1,5 +1,7 @@
-//! Pieces of `herdr-autostart` that other plugin binaries (the settings panel) need too: the Windows
-//! Startup entry and the `resume_agents_on_restore` toggle in herdr's own `config.toml`.
+//! `herdr-autostart`'s pieces, as a library so its own binary and tests can share them: the Windows
+//! Startup entry and `resume_agents_on_restore` toggle (also used by the settings panel), and opening
+//! the configured profiles (`launch`, used only by this crate's own `main.rs`).
 
 pub mod herdr_config;
+pub mod launch;
 pub mod startup;

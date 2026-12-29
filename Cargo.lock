@@ -635,6 +635,7 @@ name = "herdr-autostart"
 version = "0.1.0"
 dependencies = [
  "common",
+ "serde_json",
  "toml_edit",
 ]
 

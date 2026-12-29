@@ -4,7 +4,7 @@
 //!
 //! Does nothing unless `[autostart] enabled = true` in `settings.toml`. When enabled: starts herdr
 //! itself (visibly, left running after this process exits), waits for it to come up, then opens every
-//! configured profile with `herdr_autostart::launch::run`.
+//! configured profile with `herdr_autostart::launch::run_with_fallback`.
 
 use std::env;
 use std::path::PathBuf;
@@ -73,7 +73,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    for result in launch::run(&herdr, &settings.autostart.profiles) {
+    for result in launch::run_with_fallback(&herdr, &settings.autostart.profiles) {
         match result {
             ProfileResult::Started { workspace } => println!("herdr-autostart: started “{workspace}”"),
             ProfileResult::Failed { workspace, error } => {

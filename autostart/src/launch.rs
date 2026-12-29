@@ -9,6 +9,8 @@ use std::process::Command;
 use common::autostart::{Agent, Mode, Profile};
 use serde_json::Value;
 
+use crate::failure::looks_failed;
+
 /// How one profile's launch went.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProfileResult {
@@ -64,17 +66,98 @@ fn run_with(
     profiles
         .iter()
         .map(|profile| match launch_profile(call, canonicalize, profile) {
-            Ok(()) => ProfileResult::Started { workspace: profile.workspace.clone() },
+            Ok(_pane_id) => ProfileResult::Started { workspace: profile.workspace.clone() },
             Err(error) => ProfileResult::Failed { workspace: profile.workspace.clone(), error },
         })
         .collect()
 }
 
+/// Opens every profile like `run`, but after a `Started` result reads the pane's own output and, if it
+/// looks like the agent failed, retries once with the picker in the same pane; if that also looks
+/// failed, sends a desktop notification and reports the profile as failed (no further retries).
+pub fn run_with_fallback(herdr: &str, profiles: &[Profile]) -> Vec<ProfileResult> {
+    let herdr_for_call = herdr.to_string();
+    let call = move |args: &[&str]| call_herdr(&herdr_for_call, args);
+    let herdr_for_read = herdr.to_string();
+    let read_pane = move |pane_id: &str| read_pane_text(&herdr_for_read, pane_id);
+    let canonicalize = |p: &str| std::fs::canonicalize(p).ok();
+    run_with_fallback_with(&call, &canonicalize, &read_pane, profiles)
+}
+
+fn run_with_fallback_with(
+    call: &dyn Fn(&[&str]) -> Result<Value, String>,
+    canonicalize: &dyn Fn(&str) -> Option<PathBuf>,
+    read_pane: &dyn Fn(&str) -> Result<String, String>,
+    profiles: &[Profile],
+) -> Vec<ProfileResult> {
+    profiles.iter().map(|profile| launch_with_fallback(call, canonicalize, read_pane, profile)).collect()
+}
+
+fn launch_with_fallback(
+    call: &dyn Fn(&[&str]) -> Result<Value, String>,
+    canonicalize: &dyn Fn(&str) -> Option<PathBuf>,
+    read_pane: &dyn Fn(&str) -> Result<String, String>,
+    profile: &Profile,
+) -> ProfileResult {
+    let pane_id = match launch_profile(call, canonicalize, profile) {
+        Ok(pane_id) => pane_id,
+        Err(error) => return ProfileResult::Failed { workspace: profile.workspace.clone(), error },
+    };
+    match check_and_retry(call, read_pane, profile, &pane_id) {
+        Ok(()) => ProfileResult::Started { workspace: profile.workspace.clone() },
+        Err(error) => ProfileResult::Failed { workspace: profile.workspace.clone(), error },
+    }
+}
+
+/// Reads the pane once; if it looks failed, retries with the picker and reads it once more. A second
+/// failure sends the notification and is reported as the final failure — never retried again.
+fn check_and_retry(
+    call: &dyn Fn(&[&str]) -> Result<Value, String>,
+    read_pane: &dyn Fn(&str) -> Result<String, String>,
+    profile: &Profile,
+    pane_id: &str,
+) -> Result<(), String> {
+    let text = read_pane(pane_id)?;
+    if !looks_failed(profile.agent, &text) {
+        return Ok(());
+    }
+    let mut picker_profile = profile.clone();
+    picker_profile.mode = Mode::OpenPicker;
+    start_agent(call, profile, pane_id, agent_start_args(&picker_profile))?;
+
+    let text = read_pane(pane_id)?;
+    if looks_failed(profile.agent, &text) {
+        let title = format!("herdr-autostart: “{}” failed to start", profile.workspace);
+        call(&["notification", "show", &title])?;
+        return Err(format!(
+            "“{}”'s agent still looked failed after retrying once with the picker",
+            profile.workspace
+        ));
+    }
+    Ok(())
+}
+
+/// `herdr pane read`'s own output is plain terminal text, not JSON like every other `herdr` subcommand
+/// this module calls — confirmed live (no `--json` option on `pane read --help`), so it needs its own
+/// non-JSON call path instead of going through `call_herdr`.
+fn read_pane_text(herdr: &str, pane_id: &str) -> Result<String, String> {
+    let output = Command::new(herdr)
+        .args(["pane", "read", pane_id, "--source", "recent-unwrapped"])
+        .output()
+        .map_err(|e| format!("could not run herdr: {e}"))?;
+    if !output.status.success() {
+        return Err(error_message(&String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr)));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Opens the profile's agent and returns the pane it was started in, for a caller that needs to check
+/// on it afterwards (`run_with_fallback`); `run` itself only needs whether this succeeded.
 fn launch_profile(
     call: &dyn Fn(&[&str]) -> Result<Value, String>,
     canonicalize: &dyn Fn(&str) -> Option<PathBuf>,
     profile: &Profile,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let (workspace_id, existed) = find_or_create_workspace(call, profile)?;
     let pane = root_pane(call, &workspace_id)?;
     if existed {
@@ -83,9 +166,18 @@ fn launch_profile(
         // mismatch (or a folder that cannot even be resolved) fails the profile instead of guessing.
         verify_folder_matches(pane.cwd.as_deref(), &profile.folder, canonicalize)?;
     }
+    start_agent(call, profile, &pane.pane_id, agent_start_args(profile))?;
+    Ok(pane.pane_id)
+}
+
+fn start_agent(
+    call: &dyn Fn(&[&str]) -> Result<Value, String>,
+    profile: &Profile,
+    pane_id: &str,
+    extra: Vec<String>,
+) -> Result<(), String> {
     let agent_name = format!("{}-agent", profile.workspace);
     let kind = kind(profile.agent);
-    let extra = agent_start_args(profile);
 
     let mut args: Vec<&str> = vec![
         "agent",
@@ -94,7 +186,7 @@ fn launch_profile(
         "--kind",
         kind,
         "--pane",
-        &pane.pane_id,
+        pane_id,
         // `agent start` waits on its own for the pane to reach its interactive shell prompt; no
         // separate `pane get`/`pane read` readiness poll is needed before calling it.
         "--timeout",
@@ -431,5 +523,58 @@ mod tests {
     #[test]
     fn test_verify_folder_matches_accepts_the_same_resolved_folder() {
         assert!(verify_folder_matches(Some("C:/work"), "C:/work", &identity).is_ok());
+    }
+
+    use std::cell::Cell;
+
+    #[test]
+    fn test_run_with_fallback_retries_once_with_the_picker_and_then_succeeds() {
+        let call = |args: &[&str]| -> Result<Value, String> {
+            match args {
+                ["workspace", "list"] => ok(WORKSPACE_LIST_WITH_DEV),
+                ["pane", "list", "--workspace", "w5"] => ok(PANE_LIST),
+                ["agent", "start", ..] => ok(AGENT_START_OK),
+                other => panic!("unexpected herdr call: {other:?}"),
+            }
+        };
+        let reads = Cell::new(0);
+        let read_pane = |pane_id: &str| -> Result<String, String> {
+            assert_eq!(pane_id, "w5:p2");
+            let n = reads.get();
+            reads.set(n + 1);
+            Ok(if n == 0 { "No conversation found to resume.".to_string() } else { "ready> ".to_string() })
+        };
+
+        let results = run_with_fallback_with(&call, &identity, &read_pane, &[profile(Agent::Claude, Mode::New)]);
+
+        assert_eq!(results, vec![ProfileResult::Started { workspace: "dev".into() }]);
+        assert_eq!(reads.get(), 2);
+    }
+
+    #[test]
+    fn test_run_with_fallback_reports_failure_and_notifies_once_when_the_retry_also_fails() {
+        let notifications = Cell::new(0);
+        let call = |args: &[&str]| -> Result<Value, String> {
+            match args {
+                ["workspace", "list"] => ok(WORKSPACE_LIST_WITH_DEV),
+                ["pane", "list", "--workspace", "w5"] => ok(PANE_LIST),
+                ["agent", "start", ..] => ok(AGENT_START_OK),
+                ["notification", "show", ..] => {
+                    notifications.set(notifications.get() + 1);
+                    ok(r#"{"result":{"type":"notification_show","shown":true}}"#)
+                }
+                other => panic!("unexpected herdr call: {other:?}"),
+            }
+        };
+        let read_pane =
+            |_pane_id: &str| -> Result<String, String> { Ok("No conversation found to resume.".to_string()) };
+
+        let results = run_with_fallback_with(&call, &identity, &read_pane, &[profile(Agent::Claude, Mode::New)]);
+
+        match &results[..] {
+            [ProfileResult::Failed { workspace, .. }] => assert_eq!(workspace, "dev"),
+            other => panic!("expected a single Failed result, got {other:?}"),
+        }
+        assert_eq!(notifications.get(), 1);
     }
 }

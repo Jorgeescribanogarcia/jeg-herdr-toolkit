@@ -643,6 +643,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "herdr-notes"
+version = "0.1.0"
+dependencies = [
+ "common",
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "herdr-paste"
 version = "0.1.0"
 dependencies = [

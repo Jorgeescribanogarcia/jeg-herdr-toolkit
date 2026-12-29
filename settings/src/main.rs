@@ -41,7 +41,7 @@ fn plugin() -> Result<String, Error> {
 fn open() -> Result<(), Error> {
     let output = Command::new(herdr_bin())
         .args(["plugin", "pane", "open", "--plugin", &plugin()?, "--entrypoint", "settings"])
-        .args(["--placement", "popup", "--width", "85%", "--height", "85%"])
+        .args(["--placement", "popup", "--width", "85%", "--height", "85%", "--focus"])
         .output()?;
     if !output.status.success() {
         return Err(format!("herdr did not open the panel: {}", String::from_utf8_lossy(&output.stderr)).into());

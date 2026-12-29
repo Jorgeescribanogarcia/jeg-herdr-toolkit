@@ -207,7 +207,7 @@ description = "from another plugin"
                 "prefix+i",
                 "prefix+m",
                 "prefix+a",
-                "prefix+ctrl+v",
+                "prefix+d",
                 "prefix+t"
             ]
         );

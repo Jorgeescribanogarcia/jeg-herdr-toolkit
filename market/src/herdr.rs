@@ -14,7 +14,7 @@ pub enum OpenError {
 pub fn open_popup(herdr: &str, plugin: &str, entrypoint: &str) -> Result<(), OpenError> {
     let output = Command::new(herdr)
         .args(["plugin", "pane", "open", "--plugin", plugin, "--entrypoint", entrypoint])
-        .args(["--placement", "popup", "--width", "85%", "--height", "85%"])
+        .args(["--placement", "popup", "--width", "85%", "--height", "85%", "--focus"])
         .output()
         .map_err(|e| OpenError::Other(e.to_string()))?;
     classify(

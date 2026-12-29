@@ -54,7 +54,7 @@ pub fn run(mode: Option<&str>) -> AppResult {
         }
         let (width, height) =
             (format!("{}%", settings.viewer.popup_width), format!("{}%", settings.viewer.popup_height));
-        open.args(["--placement", "popup", "--width", &width, "--height", &height, "--env", "VIEWER_POPUP=1"]);
+        open.args(["--placement", "popup", "--width", &width, "--height", &height, "--focus", "--env", "VIEWER_POPUP=1"]);
     } else {
         open.args(["--placement", "split", "--direction", "right", "--target-pane", &pane_id, "--focus"]);
     }

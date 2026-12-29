@@ -45,7 +45,7 @@ fn open() -> Result<(), Error> {
     let workspace_id = workspace_for_pane(&herdr, &pane_id)?;
     let output = Command::new(&herdr)
         .args(["plugin", "pane", "open", "--plugin", &plugin()?, "--entrypoint", "notes"])
-        .args(["--placement", "popup", "--width", "70%", "--height", "70%"])
+        .args(["--placement", "popup", "--width", "70%", "--height", "70%", "--focus"])
         // The panel reads HERDR_WORKSPACE_ID to know whose notes to load; a popup pane does not
         // inherit it from the pane it was opened over, so it has to be passed explicitly, or the
         // panel exits immediately with that error (observed live: the popup flashes and closes).

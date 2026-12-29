@@ -139,7 +139,10 @@ impl Default for Shortcuts {
             paste: "prefix+i".into(),
             marketplace: "prefix+m".into(),
             repair: "prefix+a".into(),
-            vscode: "prefix+ctrl+v".into(),
+            // Not "prefix+ctrl+v": Windows Terminal reserves plain ctrl+v for its own paste
+            // command and never forwards the keystroke to the child process, so the shortcut
+            // never reached herdr at all (confirmed live: the action never even got invoked).
+            vscode: "prefix+d".into(),
             notes: "prefix+t".into(),
         }
     }
@@ -346,7 +349,7 @@ mod tests {
         assert_eq!(s.shortcuts.paste, "prefix+i");
         assert_eq!(s.shortcuts.marketplace, "prefix+m");
         assert_eq!(s.shortcuts.repair, "prefix+a");
-        assert_eq!(s.shortcuts.vscode, "prefix+ctrl+v");
+        assert_eq!(s.shortcuts.vscode, "prefix+d");
         assert_eq!(s.shortcuts.notes, "prefix+t");
         assert_eq!(
             s.marketplace,
@@ -513,7 +516,7 @@ settings = \"prefix+.\"
         let mut s = Shortcuts::default();
         let all = s.all();
         assert_eq!(all.len(), 8);
-        assert_eq!(all[6], "prefix+ctrl+v");
+        assert_eq!(all[6], "prefix+d");
         assert_eq!(all[7], "prefix+t");
         s.set(6, "x".into());
         assert_eq!(s.vscode, "x");

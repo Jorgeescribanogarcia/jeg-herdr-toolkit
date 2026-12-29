@@ -68,7 +68,7 @@ A Cargo workspace:
 | `prefix+i` | Paste clipboard files or image as paths |
 | `prefix+m` | Plugin marketplace |
 | `prefix+a` | Repair moved repo folders |
-| `prefix+Ctrl+V` | Open VS Code on this project |
+| `prefix+d` | Open VS Code on this project |
 | `prefix+t` | Notes and todos for this workspace |
 
 All of them can be changed from the panel itself.

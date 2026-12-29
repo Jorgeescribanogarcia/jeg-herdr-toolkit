@@ -53,10 +53,15 @@ fn panel() -> Result<(), Error> {
     let dir = env::var_os("HERDR_PLUGIN_CONFIG_DIR")
         .map(PathBuf::from)
         .ok_or("HERDR_PLUGIN_CONFIG_DIR is missing: herdr launches this")?;
-    // Picks the workspace by id, not by its (renamable) label: Task 2's storage takes any string key.
+    // Picks the workspace by id, not by its (renamable) label: storage keys its files by any string.
     let workspace_key =
         env::var("HERDR_WORKSPACE_ID").map_err(|_| "HERDR_WORKSPACE_ID is missing: herdr launches this")?;
     let (notes, warning) = storage::load(&dir, &workspace_key);
+    if warning.is_some()
+        && let Err(e) = storage::backup_before_overwrite(&dir, &workspace_key)
+    {
+        eprintln!("herdr-notes: could not back up the unreadable notes file: {e}");
+    }
     let save = |notes: &model::WorkspaceNotes| storage::save(&dir, &workspace_key, notes).map_err(|e| e.to_string());
     let send = |todos: &[model::Todo]| {
         // Read on each send, so a header changed while the panel is open counts. A broken file would

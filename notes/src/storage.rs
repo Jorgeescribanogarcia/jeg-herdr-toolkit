@@ -37,6 +37,21 @@ pub fn load(dir: &Path, workspace_key: &str) -> (WorkspaceNotes, Option<String>)
     }
 }
 
+/// Copies the workspace's notes file to `<file>.bak`, once, if it exists and no backup has been made
+/// yet. Called right after a `load` that returned a warning: the next `save` would otherwise
+/// overwrite that file with a fresh, now-empty-plus-one-edit state, destroying whatever was in it
+/// before it could be read back by hand. A no-op once the backup already exists, so later edits in the
+/// same session do not keep re-backing up (and overwriting an earlier, possibly more useful, backup).
+pub fn backup_before_overwrite(dir: &Path, workspace_key: &str) -> io::Result<()> {
+    let path = file_for(dir, workspace_key)?;
+    let backup = path.with_extension("toml.bak");
+    if backup.exists() || !path.exists() {
+        return Ok(());
+    }
+    fs::copy(&path, &backup)?;
+    Ok(())
+}
+
 pub fn save(dir: &Path, workspace_key: &str, notes: &WorkspaceNotes) -> io::Result<()> {
     let path = file_for(dir, workspace_key)?;
     fs::create_dir_all(dir.join("notes"))?;
@@ -94,6 +109,39 @@ mod tests {
         assert_eq!(notes, WorkspaceNotes::default());
         let warning = warning.expect("a malformed file must warn");
         assert!(warning.contains("malformed"), "wrong branch: {warning}");
+    }
+
+    #[test]
+    fn test_backup_before_overwrite_preserves_the_original_corrupt_file() {
+        let dir = folder("notes-backup-corrupt");
+        fs::create_dir_all(dir.join("notes")).unwrap();
+        let original = b"notes = [{id = 1".to_vec();
+        fs::write(dir.join("notes").join("workspace-a.toml"), &original).unwrap();
+        let (_, warning) = load(&dir, "workspace-a");
+        assert!(warning.is_some());
+
+        backup_before_overwrite(&dir, "workspace-a").unwrap();
+        // The next edit overwrites the original file with a fresh, now-empty-plus-one-edit state...
+        let fresh = WorkspaceNotes { notes: vec![Note { id: 1, text: "new note".into() }], todos: vec![] };
+        save(&dir, "workspace-a", &fresh).unwrap();
+
+        // ...but the backup still holds what was there before.
+        let backed_up = fs::read(dir.join("notes").join("workspace-a.toml.bak")).unwrap();
+        assert_eq!(backed_up, original);
+    }
+
+    #[test]
+    fn test_backup_before_overwrite_does_not_clobber_an_existing_backup() {
+        let dir = folder("notes-backup-once");
+        fs::create_dir_all(dir.join("notes")).unwrap();
+        fs::write(dir.join("notes").join("workspace-a.toml"), b"first corrupt version").unwrap();
+        backup_before_overwrite(&dir, "workspace-a").unwrap();
+        fs::write(dir.join("notes").join("workspace-a.toml"), b"second corrupt version").unwrap();
+
+        backup_before_overwrite(&dir, "workspace-a").unwrap();
+
+        let backed_up = fs::read(dir.join("notes").join("workspace-a.toml.bak")).unwrap();
+        assert_eq!(backed_up, b"first corrupt version");
     }
 
     #[test]

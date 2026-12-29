@@ -85,6 +85,18 @@ mod tests {
     }
 
     #[test]
+    fn test_load_malformed_toml_returns_empty_with_warning() {
+        let dir = folder("notes-malformed-toml");
+        fs::create_dir_all(dir.join("notes")).unwrap();
+        // Valid UTF-8, cut off mid-array: exercises the TOML parse-error branch, not the read-error one.
+        fs::write(dir.join("notes").join("workspace-a.toml"), b"notes = [{id = 1").unwrap();
+        let (notes, warning) = load(&dir, "workspace-a");
+        assert_eq!(notes, WorkspaceNotes::default());
+        let warning = warning.expect("a malformed file must warn");
+        assert!(warning.contains("malformed"), "wrong branch: {warning}");
+    }
+
+    #[test]
     fn test_unsafe_workspace_key_is_refused() {
         let dir = folder("notes-unsafe-key");
         let notes = WorkspaceNotes { notes: vec![Note { id: 1, text: "x".into() }], todos: vec![] };

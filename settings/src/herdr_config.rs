@@ -8,7 +8,7 @@ use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, Value, value};
 
 /// Plugin actions with a shortcut: (action id, description herdr will show).
 /// Same order as `Shortcuts::all`.
-const ACTIONS: [(&str, &str); 7] = [
+const ACTIONS: [(&str, &str); 8] = [
     ("viewer", "file viewer on the right"),
     ("viewer-popup", "file viewer popup"),
     ("settings", "herdr toolkit settings"),
@@ -16,6 +16,7 @@ const ACTIONS: [(&str, &str); 7] = [
     ("marketplace", "plugin marketplace"),
     ("repair", "repair moved repo folders"),
     ("vscode", "open VS Code on this project"),
+    ("notes", "notes and todos for this workspace"),
 ];
 
 /// Returns the new `config.toml`. `plugin` is the plugin id (`jeg-herdr-toolkit`).
@@ -181,7 +182,7 @@ description = "from another plugin"
             bindings.iter().filter(|t| t["command"].as_str() == Some("jeg-herdr-toolkit.viewer-popup")).collect();
         assert_eq!(popups.len(), 1);
         assert_eq!(popups[0]["key"].as_str(), Some("prefix+g"));
-        assert_eq!(bindings.len(), 8); // the foreign one and the plugin's seven
+        assert_eq!(bindings.len(), 9); // the foreign one and the plugin's eight
     }
 
     #[test]
@@ -199,9 +200,18 @@ description = "from another plugin"
         let keys: Vec<_> = bindings.iter().map(|t| t["key"].as_str().unwrap().to_string()).collect();
         assert_eq!(
             keys,
-            ["prefix+ctrl+f", "prefix+f", "prefix+.", "prefix+i", "prefix+m", "prefix+a", "prefix+ctrl+v"]
+            [
+                "prefix+ctrl+f",
+                "prefix+f",
+                "prefix+.",
+                "prefix+i",
+                "prefix+m",
+                "prefix+a",
+                "prefix+ctrl+v",
+                "prefix+t"
+            ]
         );
-        assert_eq!(bindings.iter().last().unwrap()["command"].as_str(), Some("jeg-herdr-toolkit.vscode"));
+        assert_eq!(bindings.iter().last().unwrap()["command"].as_str(), Some("jeg-herdr-toolkit.notes"));
     }
 
     #[test]

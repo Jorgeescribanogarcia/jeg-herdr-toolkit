@@ -1,6 +1,6 @@
 # jeg-herdr-toolkit
 
-A [herdr](https://herdr.dev) plugin with seven pieces that live inside herdr:
+A [herdr](https://herdr.dev) plugin with eight pieces that live inside herdr:
 
 - **File viewer** in a herdr pane: a tree with Material Icon Theme icons and VS Code–style git
   status, plus a Markdown and code preview.
@@ -12,6 +12,7 @@ A [herdr](https://herdr.dev) plugin with seven pieces that live inside herdr:
 - **Repo folder repair**: notices when a repo folder that herdr remembers was renamed or moved, and
   fixes herdr's saved paths.
 - **VS Code shortcut**: opens VS Code on the active pane's folder.
+- **Notes and todos**: a popup with a free-text notes list and a todo list, one per workspace.
 - **Settings panel** to change all of the above and the shortcuts, with keyboard or mouse.
 
 ## Requirements
@@ -51,6 +52,7 @@ A Cargo workspace:
 | `market/` | Plugin marketplace explorer and update check (`herdr-market`). |
 | `repair/` | Stale repo folder detection and repair (`herdr-repair`). |
 | `vscode/` | Opens VS Code on the active pane's folder (`herdr-vscode`). |
+| `notes/` | Per-workspace notes and todos (`herdr-notes`). |
 | `settings/` | Settings panel (`herdr-settings`). |
 
 ## Shortcuts
@@ -64,6 +66,7 @@ A Cargo workspace:
 | `prefix+m` | Plugin marketplace |
 | `prefix+a` | Repair moved repo folders |
 | `prefix+Ctrl+V` | Open VS Code on this project |
+| `prefix+t` | Notes and todos for this workspace |
 
 All of them can be changed from the panel itself.
 
@@ -219,10 +222,20 @@ From a terminal: `herdr-repair list` prints every remembered folder that does no
 `herdr-repair show` prints the lines that would change without touching anything, and
 `herdr-repair fix` runs the repair. Set `HERDR_REPAIR_SESSION_FILE` to try it on a copy of the file.
 
+## Notes panel
+
+A popup with two lists, notes above and todos below, one file per workspace (`herdr plugin config-dir
+jeg-herdr-toolkit`'s `notes/<workspace id>.toml`). `Tab` switches list, `↑↓`/`jk` move, `a` adds,
+`Enter`/`e` edits a note (todos have no edit: delete and re-add instead), `d` deletes a note, `Enter`/
+`Space` on a todo marks it done — which removes it, since "done" is never a stored state — and `q`/
+`Esc` closes. Each mutating key saves at once; if the workspace's file is missing the lists start
+empty with no message, and if it exists but cannot be read the panel says so instead of showing an
+empty list silently.
+
 ## Settings panel
 
 A popup with five sections: **Icons** (set and icon per state), **Colours**, **Viewer** (popup size,
-tree width, git-ignored files, refresh interval), **Shortcuts** (all seven actions) and
+tree width, git-ignored files, refresh interval), **Shortcuts** (all eight actions) and
 **Marketplace** (check at startup, check interval, mark all updates by default, the explorer's default
 order, hide non-Windows plugins, hide installed ones). Changes show in the sidebar at
 once; `u` goes back to what there was when the panel was opened.

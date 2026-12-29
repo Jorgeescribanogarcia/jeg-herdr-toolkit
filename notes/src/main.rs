@@ -1,6 +1,57 @@
-//! Per-workspace notes and todos. The data model and storage are here; the UI comes later.
+//! Per-workspace notes and todos.
+//!
+//!   herdr-notes         the panel (launched by herdr as a popup)
+//!   herdr-notes open    the shortcut's action: opens the panel
 
 mod model;
 mod storage;
+mod ui;
 
-fn main() {}
+use std::env;
+use std::path::PathBuf;
+use std::process::{Command, ExitCode};
+
+type Error = Box<dyn std::error::Error>;
+
+fn main() -> ExitCode {
+    let result = match env::args().nth(1).as_deref() {
+        Some("open") => open(),
+        _ => panel(),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("herdr-notes: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn plugin() -> Result<String, Error> {
+    env::var("HERDR_PLUGIN_ID").map_err(|_| "HERDR_PLUGIN_ID is missing: herdr launches this".into())
+}
+
+fn open() -> Result<(), Error> {
+    let herdr = env::var("HERDR_BIN_PATH").unwrap_or_else(|_| "herdr".into());
+    let output = Command::new(herdr)
+        .args(["plugin", "pane", "open", "--plugin", &plugin()?, "--entrypoint", "notes"])
+        .args(["--placement", "popup", "--width", "70%", "--height", "70%"])
+        .output()?;
+    if !output.status.success() {
+        return Err(format!("herdr did not open the panel: {}", String::from_utf8_lossy(&output.stderr)).into());
+    }
+    Ok(())
+}
+
+fn panel() -> Result<(), Error> {
+    let dir = env::var_os("HERDR_PLUGIN_CONFIG_DIR")
+        .map(PathBuf::from)
+        .ok_or("HERDR_PLUGIN_CONFIG_DIR is missing: herdr launches this")?;
+    // Picks the workspace by id, not by its (renamable) label: Task 2's storage takes any string key.
+    let workspace_key =
+        env::var("HERDR_WORKSPACE_ID").map_err(|_| "HERDR_WORKSPACE_ID is missing: herdr launches this")?;
+    let (notes, warning) = storage::load(&dir, &workspace_key);
+    let save =
+        move |notes: &model::WorkspaceNotes| storage::save(&dir, &workspace_key, notes).map_err(|e| e.to_string());
+    ui::run(notes, warning, save)
+}

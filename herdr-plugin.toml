@@ -2,11 +2,11 @@ id = "jeg-herdr-toolkit"
 name = "herdr toolkit"
 version = "0.1.0"
 min_herdr_version = "0.9.5"
-description = "Built-in plugin marketplace with automatic update checks, a git-aware file viewer with Markdown and code preview, agent status icons in the sidebar, paste copied files and screenshots as paths, repair of repo folders that were renamed or moved, and a settings panel for all of it"
+description = "Built-in plugin marketplace with automatic update checks, a git-aware file viewer with Markdown and code preview, agent status icons in the sidebar, paste copied files and screenshots as paths, repair of repo folders that were renamed or moved, per-workspace notes and todos, and a settings panel for all of it"
 platforms = ["windows"]
 
-# A Cargo workspace: builds every executable (viewer, status icons, settings, paste, marketplace, repair, vscode)
-# into target/release/.
+# A Cargo workspace: builds every executable (viewer, status icons, settings, paste, marketplace,
+# repair, vscode, notes) into target/release/.
 [[build]]
 command = ["cargo", "build", "--release"]
 
@@ -134,3 +134,15 @@ id = "vscode"
 title = "Open VS Code on this project"
 contexts = ["workspace"]
 command = ["target/release/herdr-vscode.exe"]
+
+[[actions]]
+id = "notes"
+title = "Notes and todos for this workspace"
+contexts = ["workspace"]
+command = ["target/release/herdr-notes.exe", "open"]
+
+[[panes]]
+id = "notes"
+title = "Notes"
+placement = "popup"
+command = ["target/release/herdr-notes.exe"]

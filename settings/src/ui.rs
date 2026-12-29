@@ -52,7 +52,7 @@ fn suggestions() -> Vec<char> {
 }
 
 const SECTIONS: [&str; 5] = ["Icons", "Colours", "Viewer", "Shortcuts", "Marketplace"];
-const SHORTCUTS: [&str; 7] = [
+const SHORTCUTS: [&str; 8] = [
     "Viewer on the right",
     "Viewer popup",
     "This panel",
@@ -60,6 +60,7 @@ const SHORTCUTS: [&str; 7] = [
     "Marketplace",
     "Repair moved folders",
     "VS Code",
+    "Notes",
 ];
 const MARKETPLACE_ROWS: [&str; 6] =
     ["Check at startup", "Also check every", "Mark all updates", "Default sort", "Hide non-Windows", "Hide installed"];

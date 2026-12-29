@@ -62,6 +62,7 @@ pub struct Shortcuts {
     pub marketplace: String,
     pub repair: String,
     pub vscode: String,
+    pub notes: String,
 }
 
 /// How often the update check may run again while herdr stays open, in hours; 0 turns it off.
@@ -127,6 +128,7 @@ impl Default for Shortcuts {
             marketplace: "prefix+m".into(),
             repair: "prefix+a".into(),
             vscode: "prefix+ctrl+v".into(),
+            notes: "prefix+t".into(),
         }
     }
 }
@@ -146,8 +148,8 @@ impl Default for Marketplace {
 
 impl Shortcuts {
     /// In the order of the plugin's actions: viewer on the right, viewer popup, settings, paste,
-    /// marketplace, repair, VS Code.
-    pub fn all(&self) -> [&str; 7] {
+    /// marketplace, repair, VS Code, notes.
+    pub fn all(&self) -> [&str; 8] {
         [
             &self.viewer_side,
             &self.viewer_popup,
@@ -156,6 +158,7 @@ impl Shortcuts {
             &self.marketplace,
             &self.repair,
             &self.vscode,
+            &self.notes,
         ]
     }
 
@@ -168,7 +171,8 @@ impl Shortcuts {
             3 => &mut self.paste,
             4 => &mut self.marketplace,
             5 => &mut self.repair,
-            _ => &mut self.vscode,
+            6 => &mut self.vscode,
+            _ => &mut self.notes,
         };
         *slot = shortcut;
     }
@@ -330,6 +334,7 @@ mod tests {
         assert_eq!(s.shortcuts.marketplace, "prefix+m");
         assert_eq!(s.shortcuts.repair, "prefix+a");
         assert_eq!(s.shortcuts.vscode, "prefix+ctrl+v");
+        assert_eq!(s.shortcuts.notes, "prefix+t");
         assert_eq!(
             s.marketplace,
             Marketplace {
@@ -474,10 +479,13 @@ settings = \"prefix+.\"
     fn shortcuts_all_and_set() {
         let mut s = Shortcuts::default();
         let all = s.all();
-        assert_eq!(all.len(), 7);
+        assert_eq!(all.len(), 8);
         assert_eq!(all[6], "prefix+ctrl+v");
+        assert_eq!(all[7], "prefix+t");
         s.set(6, "x".into());
         assert_eq!(s.vscode, "x");
+        s.set(7, "y".into());
+        assert_eq!(s.notes, "y");
         assert_eq!(s.viewer_side, "prefix+ctrl+f");
     }
 

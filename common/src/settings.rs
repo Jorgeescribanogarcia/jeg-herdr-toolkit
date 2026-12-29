@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
+use autostart::model::AutostartSettings;
 use serde::{Deserialize, Serialize};
 
 use crate::icon_sets::{self, ICON_SETS};
@@ -21,6 +22,7 @@ pub struct Settings {
     pub shortcuts: Shortcuts,
     pub marketplace: Marketplace,
     pub notes: NotesSettings,
+    pub autostart: AutostartSettings,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -111,6 +113,7 @@ impl Default for Settings {
             shortcuts: Shortcuts::default(),
             marketplace: Marketplace::default(),
             notes: NotesSettings::default(),
+            autostart: AutostartSettings::default(),
         }
     }
 }
@@ -280,6 +283,7 @@ impl Settings {
                 return Err("two plugin actions have the same shortcut".into());
             }
         }
+        autostart::model::validate(&self.autostart.profiles)?;
         Ok(())
     }
 
@@ -378,6 +382,24 @@ mod tests {
         assert!(Settings::load_marketplace(&dir).is_err());
         // No file: the defaults.
         assert_eq!(Settings::load_marketplace(&folder("marketplace-none")).unwrap(), Marketplace::default());
+    }
+
+    #[test]
+    fn autostart_profiles_are_validated() {
+        use autostart::model::{Agent, Mode, Profile};
+        let profile = |workspace: &str, agent| Profile {
+            workspace: workspace.into(),
+            folder: "C:/work".into(),
+            agent,
+            mode: Mode::New,
+            remote_control: false,
+            skip_permissions: false,
+        };
+        let mut s = Settings::default();
+        s.autostart.profiles = vec![profile("api", Agent::Claude), profile("api", Agent::Codex)];
+        assert!(s.validate().is_err());
+        s.autostart.profiles = vec![profile("api", Agent::Claude), profile("web", Agent::Codex)];
+        assert_eq!(s.validate(), Ok(()));
     }
 
     #[test]

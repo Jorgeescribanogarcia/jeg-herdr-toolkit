@@ -1,6 +1,6 @@
 # jeg-herdr-toolkit
 
-A [herdr](https://herdr.dev) plugin with six pieces that live inside herdr:
+A [herdr](https://herdr.dev) plugin with seven pieces that live inside herdr:
 
 - **File viewer** in a herdr pane: a tree with Material Icon Theme icons and VS Code–style git
   status, plus a Markdown and code preview.
@@ -11,6 +11,7 @@ A [herdr](https://herdr.dev) plugin with six pieces that live inside herdr:
   and get offered updates for the plugins you installed from GitHub.
 - **Repo folder repair**: notices when a repo folder that herdr remembers was renamed or moved, and
   fixes herdr's saved paths.
+- **VS Code shortcut**: opens VS Code on the active pane's folder.
 - **Settings panel** to change all of the above and the shortcuts, with keyboard or mouse.
 
 ## Requirements
@@ -49,6 +50,7 @@ A Cargo workspace:
 | `paste/` | Paste clipboard files or image as paths (`herdr-paste`). |
 | `market/` | Plugin marketplace explorer and update check (`herdr-market`). |
 | `repair/` | Stale repo folder detection and repair (`herdr-repair`). |
+| `vscode/` | Opens VS Code on the active pane's folder (`herdr-vscode`). |
 | `settings/` | Settings panel (`herdr-settings`). |
 
 ## Shortcuts
@@ -61,8 +63,9 @@ A Cargo workspace:
 | `prefix+i` | Paste clipboard files or image as paths |
 | `prefix+m` | Plugin marketplace |
 | `prefix+a` | Repair moved repo folders |
+| `prefix+Ctrl+V` | Open VS Code on this project |
 
-All five can be changed from the panel itself.
+All of them can be changed from the panel itself.
 
 ## File viewer
 
@@ -219,7 +222,7 @@ From a terminal: `herdr-repair list` prints every remembered folder that does no
 ## Settings panel
 
 A popup with five sections: **Icons** (set and icon per state), **Colours**, **Viewer** (popup size,
-tree width, git-ignored files, refresh interval), **Shortcuts** (all five actions) and
+tree width, git-ignored files, refresh interval), **Shortcuts** (all seven actions) and
 **Marketplace** (check at startup, check interval, mark all updates by default, the explorer's default
 order, hide non-Windows plugins, hide installed ones). Changes show in the sidebar at
 once; `u` goes back to what there was when the panel was opened.

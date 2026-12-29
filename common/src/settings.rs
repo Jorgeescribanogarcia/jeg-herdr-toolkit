@@ -61,6 +61,7 @@ pub struct Shortcuts {
     pub paste: String,
     pub marketplace: String,
     pub repair: String,
+    pub vscode: String,
 }
 
 /// How often the update check may run again while herdr stays open, in hours; 0 turns it off.
@@ -125,6 +126,7 @@ impl Default for Shortcuts {
             paste: "prefix+i".into(),
             marketplace: "prefix+m".into(),
             repair: "prefix+a".into(),
+            vscode: "prefix+ctrl+v".into(),
         }
     }
 }
@@ -144,9 +146,17 @@ impl Default for Marketplace {
 
 impl Shortcuts {
     /// In the order of the plugin's actions: viewer on the right, viewer popup, settings, paste,
-    /// marketplace, repair.
-    pub fn all(&self) -> [&str; 6] {
-        [&self.viewer_side, &self.viewer_popup, &self.settings, &self.paste, &self.marketplace, &self.repair]
+    /// marketplace, repair, VS Code.
+    pub fn all(&self) -> [&str; 7] {
+        [
+            &self.viewer_side,
+            &self.viewer_popup,
+            &self.settings,
+            &self.paste,
+            &self.marketplace,
+            &self.repair,
+            &self.vscode,
+        ]
     }
 
     /// `index` in the order of `all`.
@@ -157,7 +167,8 @@ impl Shortcuts {
             2 => &mut self.settings,
             3 => &mut self.paste,
             4 => &mut self.marketplace,
-            _ => &mut self.repair,
+            5 => &mut self.repair,
+            _ => &mut self.vscode,
         };
         *slot = shortcut;
     }
@@ -318,6 +329,7 @@ mod tests {
         assert_eq!(s.shortcuts.paste, "prefix+i");
         assert_eq!(s.shortcuts.marketplace, "prefix+m");
         assert_eq!(s.shortcuts.repair, "prefix+a");
+        assert_eq!(s.shortcuts.vscode, "prefix+ctrl+v");
         assert_eq!(
             s.marketplace,
             Marketplace {
@@ -456,6 +468,17 @@ settings = \"prefix+.\"
         let mut s = Settings::default();
         s.colors.insert(State::Done, Color { hex: "#12345".into(), bold: false });
         assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn shortcuts_all_and_set() {
+        let mut s = Shortcuts::default();
+        let all = s.all();
+        assert_eq!(all.len(), 7);
+        assert_eq!(all[6], "prefix+ctrl+v");
+        s.set(6, "x".into());
+        assert_eq!(s.vscode, "x");
+        assert_eq!(s.viewer_side, "prefix+ctrl+f");
     }
 
     #[test]

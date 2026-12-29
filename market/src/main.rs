@@ -79,7 +79,7 @@ fn main() -> ExitCode {
             Ok(())
         }
         Some("updates") => ui_updates::run(&env.herdr, &env.state, env.settings.marketplace.mark_all),
-        Some("open") => herdr::open_popup(&env.herdr, &env.plugin, "marketplace").map_err(|e| match e {
+        Some("open") => herdr::open_popup(&env.herdr, &env.plugin, "marketplace", true).map_err(|e| match e {
             OpenError::Busy => "herdr has another window open".into(),
             OpenError::Other(m) => m.into(),
         }),
@@ -159,7 +159,7 @@ fn check(env: &Env, startup: bool) -> AppResult {
     let started = Instant::now();
     // Until the window opens, or until it has been opened and closed by someone else (the file is gone).
     while state::has_pending(&env.state) {
-        match herdr::open_popup(&env.herdr, &env.plugin, "updates") {
+        match herdr::open_popup(&env.herdr, &env.plugin, "updates", false) {
             Ok(()) => return Ok(()),
             Err(OpenError::Busy) if started.elapsed() < BUSY_LIMIT => thread::sleep(BUSY_RETRY),
             Err(OpenError::Busy) => {

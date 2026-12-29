@@ -11,10 +11,19 @@ pub enum OpenError {
 }
 
 /// Opens one of the plugin's popup panes (`updates`, `marketplace`) at the size of the settings panel.
-pub fn open_popup(herdr: &str, plugin: &str, entrypoint: &str) -> Result<(), OpenError> {
+///
+/// `focus`: only the user-invoked `marketplace` open should steal keyboard focus. The `updates`
+/// popup can appear unprompted in the background (startup check), so it must never grab input the
+/// user might be mid-typing elsewhere, let alone let a stray keypress land on an update/install
+/// confirmation.
+pub fn open_popup(herdr: &str, plugin: &str, entrypoint: &str, focus: bool) -> Result<(), OpenError> {
+    let mut args = vec!["--placement", "popup", "--width", "85%", "--height", "85%"];
+    if focus {
+        args.push("--focus");
+    }
     let output = Command::new(herdr)
         .args(["plugin", "pane", "open", "--plugin", plugin, "--entrypoint", entrypoint])
-        .args(["--placement", "popup", "--width", "85%", "--height", "85%", "--focus"])
+        .args(args)
         .output()
         .map_err(|e| OpenError::Other(e.to_string()))?;
     classify(

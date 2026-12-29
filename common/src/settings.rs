@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
-use autostart::model::AutostartSettings;
 use serde::{Deserialize, Serialize};
 
+use crate::autostart::AutostartSettings;
 use crate::icon_sets::{self, ICON_SETS};
 use crate::state::State;
 
@@ -283,7 +283,7 @@ impl Settings {
                 return Err("two plugin actions have the same shortcut".into());
             }
         }
-        autostart::model::validate(&self.autostart.profiles)?;
+        crate::autostart::validate(&self.autostart.profiles)?;
         Ok(())
     }
 
@@ -386,7 +386,7 @@ mod tests {
 
     #[test]
     fn autostart_profiles_are_validated() {
-        use autostart::model::{Agent, Mode, Profile};
+        use crate::autostart::{Agent, Mode, Profile};
         let profile = |workspace: &str, agent| Profile {
             workspace: workspace.into(),
             folder: "C:/work".into(),

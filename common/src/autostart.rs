@@ -1,4 +1,5 @@
-//! Profile data and its validation. Nothing here starts a process.
+//! Autostart profiles: what herdr opens by itself, one profile per workspace. Pure data and its
+//! validation; nothing here starts a process.
 
 use serde::{Deserialize, Serialize};
 

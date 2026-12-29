@@ -275,8 +275,11 @@ fn find_or_create_workspace(
 /// `workspace create`'s own output, neither of which carries a pane).
 struct Pane {
     pane_id: String,
-    /// The pane's current working directory, if herdr reports one; used to check an existing
-    /// workspace's folder against the profile's before reusing it.
+    /// The pane's live directory, if herdr reports one; used to check an existing workspace's
+    /// folder against the profile's before reusing it. `foreground_cwd` (where the shell has since
+    /// navigated to) takes priority over `cwd` (the pane's launch-time directory, which never
+    /// updates): a shell that `cd`'d elsewhere after the pane started must not be treated as still
+    /// being in its original folder.
     cwd: Option<String>,
 }
 
@@ -285,7 +288,7 @@ fn root_pane(call: &dyn Fn(&[&str]) -> Result<Value, String>, workspace_id: &str
     let panes = list["result"]["panes"].as_array().ok_or("unreadable herdr reply: no pane list")?;
     let first = panes.first().ok_or_else(|| format!("workspace {workspace_id} has no pane"))?;
     let pane_id = first["pane_id"].as_str().ok_or("unreadable herdr reply: pane has no pane_id")?.to_string();
-    let cwd = first["cwd"].as_str().map(String::from);
+    let cwd = first["foreground_cwd"].as_str().or_else(|| first["cwd"].as_str()).map(String::from);
     Ok(Pane { pane_id, cwd })
 }
 
@@ -536,6 +539,35 @@ mod tests {
             vec![ProfileResult::Failed {
                 workspace: "dev".into(),
                 error: "the existing workspace's folder “C:/other-project” does not match the profile's \
+                        folder “C:/work”"
+                    .into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn test_run_checks_the_pane_s_live_directory_not_its_launch_directory() {
+        // `cwd` is the pane's launch-time directory and never changes after the shell starts;
+        // `foreground_cwd` is where the shell has since `cd`'d to. A profile must not reuse a
+        // workspace whose shell has navigated elsewhere, even if `cwd` still matches.
+        const PANE_LIST_LIVE_MISMATCH: &str = r#"{"id":"cli:pane:list","result":{"type":"pane_list","panes":[
+            {"pane_id":"w5:p2","workspace_id":"w5","tab_id":"w5:t2","cwd":"C:/work","foreground_cwd":"C:/elsewhere","agent":null,"agent_status":"idle","focused":false}
+        ]}}"#;
+        let call = |args: &[&str]| -> Result<Value, String> {
+            match args {
+                ["workspace", "list"] => ok(WORKSPACE_LIST_WITH_DEV),
+                ["pane", "list", "--workspace", "w5"] => ok(PANE_LIST_LIVE_MISMATCH),
+                other => panic!("unexpected herdr call: {other:?}"),
+            }
+        };
+
+        let results = run_with(&call, &identity, &[profile(Agent::Claude, Mode::New)]);
+
+        assert_eq!(
+            results,
+            vec![ProfileResult::Failed {
+                workspace: "dev".into(),
+                error: "the existing workspace's folder “C:/elsewhere” does not match the profile's \
                         folder “C:/work”"
                     .into(),
             }]

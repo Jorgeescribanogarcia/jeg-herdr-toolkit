@@ -19,7 +19,7 @@ pub enum ProfileResult {
 }
 
 /// The trailing `AGENT_ARG`s passed to `herdr agent start <name> --kind <kind> --pane <id> -- <these>`,
-/// per the plan's Agent/Mode table. Agy only has `new` for now: any other mode is treated the same as
+/// one set per agent/mode combination. Agy only has `new` for now: any other mode is treated the same as
 /// `new` (its resume/picker flags are unconfirmed), rather than erroring.
 pub fn agent_start_args(profile: &Profile) -> Vec<String> {
     let mut args: Vec<String> = match (profile.agent, profile.mode) {
@@ -99,42 +99,59 @@ fn launch_with_fallback(
     read_pane: &dyn Fn(&str) -> Result<String, String>,
     profile: &Profile,
 ) -> ProfileResult {
-    let pane_id = match launch_profile(call, canonicalize, profile) {
+    let pane_id = match prepare_pane(call, canonicalize, profile) {
         Ok(pane_id) => pane_id,
         Err(error) => return ProfileResult::Failed { workspace: profile.workspace.clone(), error },
     };
-    match check_and_retry(call, read_pane, profile, &pane_id) {
+    match start_with_recovery(call, read_pane, profile, &pane_id) {
         Ok(()) => ProfileResult::Started { workspace: profile.workspace.clone() },
         Err(error) => ProfileResult::Failed { workspace: profile.workspace.clone(), error },
     }
 }
 
-/// Reads the pane once; if it looks failed, retries with the picker and reads it once more. A second
-/// failure sends the notification and is reported as the final failure — never retried again.
-fn check_and_retry(
+/// Starts the agent and, if that call itself errors (e.g. a real timeout with nothing to resume) or it
+/// succeeds but the pane's own text looks like the agent crashed, retries once with the picker before
+/// giving up. A failed `agent start` call is itself a trigger for the retry: the call succeeding and
+/// then the pane looking crashed is not the only way this shows up in practice.
+///
+/// herdr can also return a distinct `agent_not_ready`-style error for an agent that is only waiting on
+/// a folder-trust dialog, not actually crashed — telling that apart from a genuine failure reliably
+/// from the CLI's error text alone isn't straightforward here, so both are treated the same for now.
+fn start_with_recovery(
     call: &dyn Fn(&[&str]) -> Result<Value, String>,
     read_pane: &dyn Fn(&str) -> Result<String, String>,
     profile: &Profile,
     pane_id: &str,
 ) -> Result<(), String> {
-    let text = read_pane(pane_id)?;
-    if !looks_failed(profile.agent, &text) {
+    if !needs_retry(call, read_pane, profile, pane_id, agent_start_args(profile))? {
         return Ok(());
     }
+
     let mut picker_profile = profile.clone();
     picker_profile.mode = Mode::OpenPicker;
-    start_agent(call, profile, pane_id, agent_start_args(&picker_profile))?;
-
-    let text = read_pane(pane_id)?;
-    if looks_failed(profile.agent, &text) {
+    if needs_retry(call, read_pane, profile, pane_id, agent_start_args(&picker_profile))? {
         let title = format!("herdr-autostart: “{}” failed to start", profile.workspace);
         call(&["notification", "show", &title])?;
-        return Err(format!(
-            "“{}”'s agent still looked failed after retrying once with the picker",
-            profile.workspace
-        ));
+        return Err(format!("“{}”'s agent still looked failed after retrying once with the picker", profile.workspace));
     }
     Ok(())
+}
+
+/// Runs `agent start` with `args` in `pane_id`; whether a retry is warranted: the call itself failing
+/// counts just as much as it succeeding but the pane's text then looking like the agent crashed. The
+/// pane is only read when the start call itself succeeded — nothing to read if it never got that far.
+fn needs_retry(
+    call: &dyn Fn(&[&str]) -> Result<Value, String>,
+    read_pane: &dyn Fn(&str) -> Result<String, String>,
+    profile: &Profile,
+    pane_id: &str,
+    args: Vec<String>,
+) -> Result<bool, String> {
+    if start_agent(call, profile, pane_id, args).is_err() {
+        return Ok(true);
+    }
+    let text = read_pane(pane_id)?;
+    Ok(looks_failed(profile.agent, &text))
 }
 
 /// `herdr pane read`'s own output is plain terminal text, not JSON like every other `herdr` subcommand
@@ -158,6 +175,19 @@ fn launch_profile(
     canonicalize: &dyn Fn(&str) -> Option<PathBuf>,
     profile: &Profile,
 ) -> Result<String, String> {
+    let pane_id = prepare_pane(call, canonicalize, profile)?;
+    start_agent(call, profile, &pane_id, agent_start_args(profile))?;
+    Ok(pane_id)
+}
+
+/// Finds or creates the profile's workspace and returns the pane id of its root pane, without
+/// starting an agent in it yet — shared by `launch_profile` and the picker-fallback flow, which need
+/// to start the agent differently (the latter retries the `agent start` call itself).
+fn prepare_pane(
+    call: &dyn Fn(&[&str]) -> Result<Value, String>,
+    canonicalize: &dyn Fn(&str) -> Option<PathBuf>,
+    profile: &Profile,
+) -> Result<String, String> {
     let (workspace_id, existed) = find_or_create_workspace(call, profile)?;
     let pane = root_pane(call, &workspace_id)?;
     if existed {
@@ -166,8 +196,28 @@ fn launch_profile(
         // mismatch (or a folder that cannot even be resolved) fails the profile instead of guessing.
         verify_folder_matches(pane.cwd.as_deref(), &profile.folder, canonicalize)?;
     }
-    start_agent(call, profile, &pane.pane_id, agent_start_args(profile))?;
     Ok(pane.pane_id)
+}
+
+/// Maps a workspace label onto a name herdr's `agent start` will accept: it requires a name that
+/// starts with a lowercase letter, then has only lowercase letters, digits, `-` or `_`, up to 32
+/// characters total. Real labels (capitals, spaces, accents) are rejected as `invalid_agent_name`
+/// otherwise. Two profiles whose labels sanitize to the same name would collide; with Autostart
+/// limited to a handful of hand-edited profiles this is left unhandled for now.
+fn sanitize_agent_name(workspace: &str) -> String {
+    const SUFFIX: &str = "-agent";
+    const MAX_LEN: usize = 32;
+    let mut sanitized: String = workspace
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_' { c } else { '-' })
+        .collect();
+    if !sanitized.chars().next().is_some_and(|c| c.is_ascii_lowercase()) {
+        sanitized.insert(0, 'a');
+    }
+    let max_base_len = MAX_LEN - SUFFIX.len();
+    let truncated: String = sanitized.chars().take(max_base_len).collect();
+    format!("{truncated}{SUFFIX}")
 }
 
 fn start_agent(
@@ -176,7 +226,7 @@ fn start_agent(
     pane_id: &str,
     extra: Vec<String>,
 ) -> Result<(), String> {
-    let agent_name = format!("{}-agent", profile.workspace);
+    let agent_name = sanitize_agent_name(&profile.workspace);
     let kind = kind(profile.agent);
 
     let mut args: Vec<&str> = vec![
@@ -542,7 +592,7 @@ mod tests {
             assert_eq!(pane_id, "w5:p2");
             let n = reads.get();
             reads.set(n + 1);
-            Ok(if n == 0 { "No conversation found to resume.".to_string() } else { "ready> ".to_string() })
+            Ok(if n == 0 { "No conversation found to continue.".to_string() } else { "ready> ".to_string() })
         };
 
         let results = run_with_fallback_with(&call, &identity, &read_pane, &[profile(Agent::Claude, Mode::New)]);
@@ -567,7 +617,7 @@ mod tests {
             }
         };
         let read_pane =
-            |_pane_id: &str| -> Result<String, String> { Ok("No conversation found to resume.".to_string()) };
+            |_pane_id: &str| -> Result<String, String> { Ok("No conversation found to continue.".to_string()) };
 
         let results = run_with_fallback_with(&call, &identity, &read_pane, &[profile(Agent::Claude, Mode::New)]);
 
@@ -576,5 +626,95 @@ mod tests {
             other => panic!("expected a single Failed result, got {other:?}"),
         }
         assert_eq!(notifications.get(), 1);
+    }
+
+    #[test]
+    fn test_run_with_fallback_retries_with_the_picker_when_agent_start_itself_errors() {
+        let starts = Cell::new(0);
+        let call = |args: &[&str]| -> Result<Value, String> {
+            match args {
+                ["workspace", "list"] => ok(WORKSPACE_LIST_WITH_DEV),
+                ["pane", "list", "--workspace", "w5"] => ok(PANE_LIST),
+                ["agent", "start", ..] => {
+                    let n = starts.get();
+                    starts.set(n + 1);
+                    if n == 0 { Err("agent start timed out".to_string()) } else { ok(AGENT_START_OK) }
+                }
+                other => panic!("unexpected herdr call: {other:?}"),
+            }
+        };
+        // The agent never actually started on the first attempt, so there is nothing to read yet.
+        let read_pane = |_: &str| -> Result<String, String> { Ok("ready> ".to_string()) };
+
+        let results = run_with_fallback_with(&call, &identity, &read_pane, &[profile(Agent::Claude, Mode::New)]);
+
+        assert_eq!(results, vec![ProfileResult::Started { workspace: "dev".into() }]);
+        assert_eq!(starts.get(), 2);
+    }
+
+    #[test]
+    fn test_run_with_fallback_notifies_when_the_retry_after_a_start_error_also_errors() {
+        let notifications = Cell::new(0);
+        let call = |args: &[&str]| -> Result<Value, String> {
+            match args {
+                ["workspace", "list"] => ok(WORKSPACE_LIST_WITH_DEV),
+                ["pane", "list", "--workspace", "w5"] => ok(PANE_LIST),
+                ["agent", "start", ..] => Err("agent start timed out".to_string()),
+                ["notification", "show", ..] => {
+                    notifications.set(notifications.get() + 1);
+                    ok(r#"{"result":{"type":"notification_show","shown":true}}"#)
+                }
+                other => panic!("unexpected herdr call: {other:?}"),
+            }
+        };
+        let read_pane = |_: &str| -> Result<String, String> { panic!("the pane is never read after a start error") };
+
+        let results = run_with_fallback_with(&call, &identity, &read_pane, &[profile(Agent::Claude, Mode::New)]);
+
+        match &results[..] {
+            [ProfileResult::Failed { workspace, .. }] => assert_eq!(workspace, "dev"),
+            other => panic!("expected a single Failed result, got {other:?}"),
+        }
+        assert_eq!(notifications.get(), 1);
+    }
+
+    fn assert_valid_agent_name(name: &str) {
+        assert!(name.len() <= 32, "{name}");
+        let mut chars = name.chars();
+        let first = chars.next().expect("a non-empty agent name");
+        assert!(first.is_ascii_lowercase(), "{name}");
+        assert!(chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_'), "{name}");
+    }
+
+    #[test]
+    fn test_sanitize_agent_name_simple_lowercase_label() {
+        assert_eq!(sanitize_agent_name("dev"), "dev-agent");
+    }
+
+    #[test]
+    fn test_sanitize_agent_name_capitals_and_spaces() {
+        let name = sanitize_agent_name("Jorge Escribano");
+        assert_eq!(name, "jorge-escribano-agent");
+        assert_valid_agent_name(&name);
+    }
+
+    #[test]
+    fn test_sanitize_agent_name_accented_non_ascii_label() {
+        assert_valid_agent_name(&sanitize_agent_name("Café Déjà"));
+    }
+
+    #[test]
+    fn test_sanitize_agent_name_very_long_label_is_truncated() {
+        let long = "a".repeat(50);
+        let name = sanitize_agent_name(&long);
+        assert_valid_agent_name(&name);
+        assert_eq!(name.len(), 32);
+    }
+
+    #[test]
+    fn test_sanitize_agent_name_label_starting_with_a_digit_or_dash_gets_prefixed() {
+        assert_valid_agent_name(&sanitize_agent_name("1dev"));
+        assert_valid_agent_name(&sanitize_agent_name("-dev"));
+        assert_valid_agent_name(&sanitize_agent_name("!!!"));
     }
 }

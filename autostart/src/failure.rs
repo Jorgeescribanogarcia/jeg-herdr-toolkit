@@ -1,18 +1,20 @@
 //! Detecting a crashed agent from its pane text, and the picker-fallback/notification flow built on
-//! top of Task 8's `launch::run`.
+//! top of `launch::run`.
 //!
-//! `looks_failed`'s fixture strings are best-effort heuristics, not verified against a real agent
-//! crash (there is no way to force one in this sandbox — see the Task 9 report). They must still tell
-//! a genuine failure apart from a pane that is merely slow to start (the Review Focus case below).
+//! `looks_failed`'s fixture strings are best-effort heuristics: picked for plausibility against each
+//! agent's known failure output, not exhaustively confirmed against every way a real agent can crash.
+//! They must still tell a genuine failure apart from a pane that is merely slow to start.
 
 use common::autostart::Agent;
 
 /// Substrings that, if present anywhere in a pane's recent text, mean the named agent has exited or
 /// errored out rather than merely being slow to start. Best-effort: picked for plausibility, not
-/// confirmed against a real crash (see this module's doc comment and the Task 9 report).
+/// exhaustively confirmed against every real crash (see this module's doc comment).
 fn failure_markers(agent: Agent) -> &'static [&'static str] {
     match agent {
-        Agent::Claude => &["No conversation found to resume", "Claude Code exited unexpectedly"],
+        // Claude's actual wording when there is nothing to resume/continue says "continue", not
+        // "resume" — confirmed against its real CLI output.
+        Agent::Claude => &["No conversation found to continue", "Claude Code exited unexpectedly"],
         Agent::Codex => &["You must be signed in to use Codex", "Codex exited unexpectedly"],
         // No known failure text for agy yet: never flagged as failed by text alone.
         Agent::Agy => &[],
@@ -31,7 +33,7 @@ mod tests {
 
     const CLAUDE_FAILURE: &str = "\
 > claude -r
-No conversation found to resume.
+No conversation found to continue.
 $ ";
 
     const CLAUDE_STILL_STARTING: &str = "\

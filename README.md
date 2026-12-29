@@ -268,8 +268,7 @@ itself; herdr would otherwise resume them a second time. Disabling removes the S
 **At login.** The launcher starts herdr, then for each profile finds or creates its workspace and starts
 its agent. If the agent's pane shows that it failed (for example, Claude's "No conversation found to
 resume"), autostart retries once with the session picker in the same pane. If that also fails, it
-sends a herdr notification for that profile and does not retry again; the profile is left for you to
-start by hand.
+sends a herdr notification for that profile, which is reported as failed, and does not retry again.
 
 ## Settings panel
 

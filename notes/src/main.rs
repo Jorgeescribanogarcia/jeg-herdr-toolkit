@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
 use common::Settings;
+use serde_json::Value;
 
 type Error = Box<dyn std::error::Error>;
 
@@ -39,14 +40,38 @@ fn herdr_bin() -> String {
 }
 
 fn open() -> Result<(), Error> {
-    let output = Command::new(herdr_bin())
+    let herdr = herdr_bin();
+    let pane_id = env::var("HERDR_PANE_ID").map_err(|_| "herdr did not pass the active pane (HERDR_PANE_ID)")?;
+    let workspace_id = workspace_for_pane(&herdr, &pane_id)?;
+    let output = Command::new(&herdr)
         .args(["plugin", "pane", "open", "--plugin", &plugin()?, "--entrypoint", "notes"])
         .args(["--placement", "popup", "--width", "70%", "--height", "70%"])
+        // The panel reads HERDR_WORKSPACE_ID to know whose notes to load; a popup pane does not
+        // inherit it from the pane it was opened over, so it has to be passed explicitly, or the
+        // panel exits immediately with that error (observed live: the popup flashes and closes).
+        .args(["--env", &format!("HERDR_WORKSPACE_ID={workspace_id}")])
         .output()?;
     if !output.status.success() {
         return Err(format!("herdr did not open the panel: {}", String::from_utf8_lossy(&output.stderr)).into());
     }
     Ok(())
+}
+
+/// Runs `herdr pane get <pane_id>` and returns the workspace it belongs to.
+fn workspace_for_pane(herdr: &str, pane_id: &str) -> Result<String, Error> {
+    let output = Command::new(herdr).args(["pane", "get", pane_id]).output()?;
+    if !output.status.success() {
+        return Err(format!("herdr pane get {pane_id}: {}", String::from_utf8_lossy(&output.stderr)).into());
+    }
+    let v: Value = serde_json::from_slice(&output.stdout)?;
+    workspace_from_pane_json(&v)
+}
+
+fn workspace_from_pane_json(v: &Value) -> Result<String, Error> {
+    v["result"]["pane"]["workspace_id"]
+        .as_str()
+        .map(String::from)
+        .ok_or_else(|| "herdr does not report the active pane's workspace".into())
 }
 
 fn panel() -> Result<(), Error> {
@@ -73,4 +98,18 @@ fn panel() -> Result<(), Error> {
         send::send_to_workspace(&herdr_bin(), &workspace_key, &settings.notes.todo_header, todos)
     };
     ui::run(notes, warning, save, send)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::workspace_from_pane_json;
+
+    #[test]
+    fn workspace_from_pane_json_test() {
+        let with_workspace = serde_json::json!({ "result": { "pane": { "workspace_id": "w5" } } });
+        assert_eq!(workspace_from_pane_json(&with_workspace).unwrap(), "w5");
+
+        let without_workspace = serde_json::json!({ "result": { "pane": {} } });
+        assert!(workspace_from_pane_json(&without_workspace).is_err());
+    }
 }

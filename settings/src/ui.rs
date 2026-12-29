@@ -51,7 +51,7 @@ fn suggestions() -> Vec<char> {
     all
 }
 
-const SECTIONS: [&str; 5] = ["Icons", "Colours", "Viewer", "Shortcuts", "Marketplace"];
+const SECTIONS: [&str; 6] = ["Icons", "Colours", "Viewer", "Shortcuts", "Marketplace", "Notes"];
 const SHORTCUTS: [&str; 8] = [
     "Viewer on the right",
     "Viewer popup",
@@ -64,6 +64,7 @@ const SHORTCUTS: [&str; 8] = [
 ];
 const MARKETPLACE_ROWS: [&str; 6] =
     ["Check at startup", "Also check every", "Mark all updates", "Default sort", "Hide non-Windows", "Hide installed"];
+const NOTES_ROWS: [&str; 1] = ["Todo header"];
 
 enum Mode {
     Normal,
@@ -84,6 +85,7 @@ enum Mode {
 enum Field {
     Glyph(State),
     Color(State),
+    TodoHeader,
 }
 
 struct Panel<'a> {
@@ -110,21 +112,9 @@ pub fn run(env: &Env, defaults: &str) -> Result<(), Box<dyn std::error::Error>> 
     // hand), it is applied without waiting for a change: opening the panel is enough to set things up.
     let config = fs::read_to_string(&env.config).unwrap_or_default();
     let out_of_date = herdr_config::apply(&config, &settings, &env.plugin).is_ok_and(|new| new != config);
-    let mut panel = Panel {
-        env,
-        defaults,
-        at_open: settings.clone(),
-        applied: settings.clone(),
-        settings,
-        section: 0,
-        row: 0,
-        mode: Mode::Normal,
-        message: warning.map(|w| (format!("{w}. Showing the defaults."), true)),
-        pending: out_of_date.then(Instant::now),
-        quit: false,
-        menu_area: Cell::default(),
-        options_area: Cell::default(),
-    };
+    let mut panel = Panel::new(env, defaults, settings);
+    panel.message = warning.map(|w| (format!("{w}. Showing the defaults."), true));
+    panel.pending = out_of_date.then(Instant::now);
     let mut terminal = ratatui::init();
     execute!(io::stdout(), EnableMouseCapture)?;
     let result = panel.run(&mut terminal);
@@ -134,7 +124,25 @@ pub fn run(env: &Env, defaults: &str) -> Result<(), Box<dyn std::error::Error>> 
     result
 }
 
-impl Panel<'_> {
+impl<'a> Panel<'a> {
+    fn new(env: &'a Env<'a>, defaults: &'a str, settings: Settings) -> Panel<'a> {
+        Panel {
+            env,
+            defaults,
+            at_open: settings.clone(),
+            applied: settings.clone(),
+            settings,
+            section: 0,
+            row: 0,
+            mode: Mode::Normal,
+            message: None,
+            pending: None,
+            quit: false,
+            menu_area: Cell::default(),
+            options_area: Cell::default(),
+        }
+    }
+
     fn run(&mut self, terminal: &mut DefaultTerminal) -> Result<(), Box<dyn std::error::Error>> {
         while !self.quit {
             terminal.draw(|f| self.draw(f))?;
@@ -192,7 +200,9 @@ impl Panel<'_> {
             1 => State::ALL.len(),
             2 => 5,
             3 => SHORTCUTS.len(),
-            _ => MARKETPLACE_ROWS.len(),
+            4 => MARKETPLACE_ROWS.len(),
+            5 => NOTES_ROWS.len(),
+            section => unreachable!("there is no section {section}"),
         }
     }
 
@@ -215,7 +225,7 @@ impl Panel<'_> {
             KeyCode::Down | KeyCode::Char('j') => self.row = (self.row + 1).min(last),
             KeyCode::Tab => self.go_to_section((self.section + 1) % SECTIONS.len()),
             KeyCode::BackTab => self.go_to_section((self.section + SECTIONS.len() - 1) % SECTIONS.len()),
-            KeyCode::Char(c @ '1'..='5') => self.go_to_section(c as usize - '1' as usize),
+            KeyCode::Char(c @ '1'..='6') => self.go_to_section(c as usize - '1' as usize),
             KeyCode::Left | KeyCode::Char('h') => self.adjust(-1),
             KeyCode::Right | KeyCode::Char('l') => self.adjust(1),
             KeyCode::Enter => self.edit(),
@@ -335,7 +345,10 @@ impl Panel<'_> {
             (0, row) => Mode::Typing { field: Field::Glyph(State::ALL[row - 1]), text: String::new() },
             (1, row) => Mode::Typing { field: Field::Color(State::ALL[row]), text: String::new() },
             (2, _) | (4, _) => return self.adjust(1),
-            (_, which) => Mode::Capturing { which, with_prefix: true, candidate: None },
+            (3, which) => Mode::Capturing { which, with_prefix: true, candidate: None },
+            // The only free text: typing starts from what there is, to correct it instead of retyping it.
+            (5, _) => Mode::Typing { field: Field::TodoHeader, text: self.settings.notes.todo_header.clone() },
+            (section, _) => unreachable!("there is no section {section}"),
         };
     }
 
@@ -355,6 +368,7 @@ impl Panel<'_> {
                 });
             }
             (4, row) => self.change(|s| reset_marketplace(&mut s.marketplace, row)),
+            (5, _) => self.change(|s| s.notes.todo_header.clear()),
             _ => {}
         }
     }
@@ -380,6 +394,7 @@ impl Panel<'_> {
                             s.colors.insert(state, SettingsColor { hex, bold });
                         });
                     }
+                    Field::TodoHeader => self.change(|s| s.notes.todo_header = text.trim().to_string()),
                 }
                 return;
             }
@@ -449,6 +464,12 @@ impl Panel<'_> {
             (Mode::Typing { field: Field::Color(_), text }, _) => {
                 (format!(" Colour #rrggbb: {text}▏  ⏎ accept  Esc cancel"), ACCENT)
             }
+            (Mode::Typing { field: Field::TodoHeader, text }, _) => {
+                // A long header shows its end, where the cursor is.
+                let room = usize::from(footer.width.saturating_sub(16));
+                let tail: String = text.chars().skip(text.chars().count().saturating_sub(room)).collect();
+                (format!(" Todo header: {tail}▏  ⏎ accept  Esc cancel"), ACCENT)
+            }
             (Mode::Capturing { with_prefix, candidate, .. }, _) => {
                 // Before any key is pressed it says whether the prefix will be used; after, the shortcut shows it.
                 let before = match (candidate.is_some(), *with_prefix) {
@@ -477,7 +498,7 @@ impl Panel<'_> {
                 ACCENT,
             ),
             _ => (
-                " Click or 1-5: section · click: select and change (right: back) · ↑↓ ←→ ⏎ · ⌫ default · u undo · q close"
+                " Click or 1-6: section · click: select and change (right: back) · ↑↓ ←→ ⏎ · ⌫ default · u undo · q close"
                     .into(),
                 DIM,
             ),
@@ -529,7 +550,12 @@ impl Panel<'_> {
                     values.push(vec![Span::raw(shortcut.to_string())]);
                 }
             }
-            _ => values.extend(marketplace_values(&s.marketplace).map(|v| vec![Span::raw(format!("◀ {v} ▶"))])),
+            4 => values.extend(marketplace_values(&s.marketplace).map(|v| vec![Span::raw(format!("◀ {v} ▶"))])),
+            5 => values.push(vec![match s.notes.todo_header.as_str() {
+                "" => Span::styled("(none)", Style::new().fg(DIM)),
+                header => Span::raw(header.to_string()),
+            }]),
+            section => unreachable!("there is no section {section}"),
         }
         let names: Vec<String> = match self.section {
             0 => std::iter::once("Style".to_string()).chain(State::ALL.iter().map(|s| s.label().to_string())).collect(),
@@ -538,7 +564,9 @@ impl Panel<'_> {
                 .map(String::from)
                 .to_vec(),
             3 => SHORTCUTS.map(String::from).to_vec(),
-            _ => MARKETPLACE_ROWS.map(String::from).to_vec(),
+            4 => MARKETPLACE_ROWS.map(String::from).to_vec(),
+            5 => NOTES_ROWS.map(String::from).to_vec(),
+            section => unreachable!("there is no section {section}"),
         };
         let mut lines: Vec<Line> = names
             .into_iter()
@@ -707,5 +735,51 @@ mod tests {
         let s = suggestions();
         let unique: std::collections::HashSet<_> = s.iter().collect();
         assert_eq!(unique.len(), s.len());
+    }
+
+    /// A section must never fall through to another one's rows or keys.
+    #[test]
+    fn every_section_draws_its_own_rows_and_notes_edits_text() {
+        let env = Env {
+            settings_dir: std::env::temp_dir(),
+            config: std::env::temp_dir().join("herdr-settings-tests-no-config.toml"),
+            plugin: "test".into(),
+            herdr: &|_| Err("no herdr in tests".into()),
+            publish: &|_| Ok(()),
+        };
+        let mut panel = Panel::new(&env, "", Settings::default());
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        let mut screen = |panel: &Panel| -> String {
+            terminal.draw(|f| panel.draw(f)).unwrap();
+            terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect()
+        };
+        for (section, first_row) in
+            ["Style", "Working", "Popup width", "Viewer on the right", "Check at startup", "Todo header"]
+                .into_iter()
+                .enumerate()
+        {
+            panel.go_to_section(section);
+            let text = screen(&panel);
+            assert!(text.contains(first_row), "section {section} does not show {first_row}");
+            assert_eq!(text.contains("Check at startup"), section == 4, "section {section}");
+        }
+
+        let press = |panel: &mut Panel, code| panel.key(KeyEvent::new(code, KeyModifiers::NONE));
+        press(&mut panel, KeyCode::Char('1'));
+        press(&mut panel, KeyCode::Char('6'));
+        assert_eq!(panel.section, 5);
+        press(&mut panel, KeyCode::Enter);
+        for c in "Do these:".chars() {
+            press(&mut panel, KeyCode::Char(c));
+        }
+        press(&mut panel, KeyCode::Enter);
+        assert_eq!(panel.settings.notes.todo_header, "Do these:");
+        // Editing again starts from the current text.
+        press(&mut panel, KeyCode::Enter);
+        press(&mut panel, KeyCode::Backspace);
+        press(&mut panel, KeyCode::Enter);
+        assert_eq!(panel.settings.notes.todo_header, "Do these");
+        press(&mut panel, KeyCode::Delete);
+        assert_eq!(panel.settings.notes.todo_header, "");
     }
 }

@@ -232,16 +232,22 @@ jeg-herdr-toolkit`'s `notes/<workspace id>.toml`). `Tab` switches list, `↑↓`
 empty with no message, and if it exists but cannot be read the panel says so instead of showing an
 empty list silently.
 
+With the todo list selected, `s` sends it to the workspace's agent with `herdr agent prompt`: the todo
+header from the settings panel, if any, and one todo per line. With several agents in the workspace it
+goes to the focused one; with none, or none focused, nothing is sent and the panel says why. Sending
+leaves the list as it is.
+
 ## Settings panel
 
-A popup with five sections: **Icons** (set and icon per state), **Colours**, **Viewer** (popup size,
+A popup with six sections: **Icons** (set and icon per state), **Colours**, **Viewer** (popup size,
 tree width, git-ignored files, refresh interval), **Shortcuts** (all eight actions) and
 **Marketplace** (check at startup, check interval, mark all updates by default, the explorer's default
-order, hide non-Windows plugins, hide installed ones). Changes show in the sidebar at
+order, hide non-Windows plugins, hide installed ones) and **Notes** (the todo header sent above the list
+to an agent; `Enter` edits it, `⌫` clears it). Changes show in the sidebar at
 once; `u` goes back to what there was when the panel was opened.
 
 With the mouse: click a section; click an option to select it and click again to change it (right
-click changes backwards; on the icon set, click `◀`); wheel to move. With the keyboard: `1`-`5` or
+click changes backwards; on the icon set, click `◀`); wheel to move. With the keyboard: `1`-`6` or
 `Tab` for the section, `↑↓` the option, `←→` the value, `Enter` to edit or capture a shortcut.
 
 A status icon can follow its set or be custom. To go back from a custom icon to the set's: `⌫`, `Enter`

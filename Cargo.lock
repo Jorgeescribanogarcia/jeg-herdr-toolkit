@@ -649,6 +649,7 @@ dependencies = [
  "common",
  "ratatui",
  "serde",
+ "serde_json",
  "toml",
 ]
 

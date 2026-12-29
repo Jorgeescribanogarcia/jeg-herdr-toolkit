@@ -4,12 +4,15 @@
 //!   herdr-notes open    the shortcut's action: opens the panel
 
 mod model;
+mod send;
 mod storage;
 mod ui;
 
 use std::env;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
+
+use common::Settings;
 
 type Error = Box<dyn std::error::Error>;
 
@@ -31,9 +34,12 @@ fn plugin() -> Result<String, Error> {
     env::var("HERDR_PLUGIN_ID").map_err(|_| "HERDR_PLUGIN_ID is missing: herdr launches this".into())
 }
 
+fn herdr_bin() -> String {
+    env::var("HERDR_BIN_PATH").unwrap_or_else(|_| "herdr".into())
+}
+
 fn open() -> Result<(), Error> {
-    let herdr = env::var("HERDR_BIN_PATH").unwrap_or_else(|_| "herdr".into());
-    let output = Command::new(herdr)
+    let output = Command::new(herdr_bin())
         .args(["plugin", "pane", "open", "--plugin", &plugin()?, "--entrypoint", "notes"])
         .args(["--placement", "popup", "--width", "70%", "--height", "70%"])
         .output()?;
@@ -51,7 +57,15 @@ fn panel() -> Result<(), Error> {
     let workspace_key =
         env::var("HERDR_WORKSPACE_ID").map_err(|_| "HERDR_WORKSPACE_ID is missing: herdr launches this")?;
     let (notes, warning) = storage::load(&dir, &workspace_key);
-    let save =
-        move |notes: &model::WorkspaceNotes| storage::save(&dir, &workspace_key, notes).map_err(|e| e.to_string());
-    ui::run(notes, warning, save)
+    let save = |notes: &model::WorkspaceNotes| storage::save(&dir, &workspace_key, notes).map_err(|e| e.to_string());
+    let send = |todos: &[model::Todo]| {
+        // Read on each send, so a header changed while the panel is open counts. A broken file would
+        // silently drop the header, and a prompt cannot be taken back: better not to send.
+        let (settings, warning) = Settings::load(&dir);
+        if let Some(warning) = warning {
+            return Err(warning);
+        }
+        send::send_to_workspace(&herdr_bin(), &workspace_key, &settings.notes.todo_header, todos)
+    };
+    ui::run(notes, warning, save, send)
 }

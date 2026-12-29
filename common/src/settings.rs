@@ -20,6 +20,14 @@ pub struct Settings {
     pub viewer: Viewer,
     pub shortcuts: Shortcuts,
     pub marketplace: Marketplace,
+    pub notes: NotesSettings,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotesSettings {
+    /// Written above the todo list when it is sent to an agent; empty sends the list alone.
+    pub todo_header: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -102,6 +110,7 @@ impl Default for Settings {
             viewer: Viewer::default(),
             shortcuts: Shortcuts::default(),
             marketplace: Marketplace::default(),
+            notes: NotesSettings::default(),
         }
     }
 }
@@ -346,6 +355,7 @@ mod tests {
                 hide_installed: false,
             }
         );
+        assert_eq!(s.notes.todo_header, "");
         assert_eq!(s.validate(), Ok(()));
     }
 
@@ -403,6 +413,7 @@ settings = \"prefix+.\"
         s.icons.overrides.insert(State::Idle, '·');
         s.colors.insert(State::Working, Color { hex: "#61afef".into(), bold: false });
         s.viewer.refresh_secs = 5;
+        s.notes.todo_header = "Please do these:".into();
         s.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir), (s, None));
     }

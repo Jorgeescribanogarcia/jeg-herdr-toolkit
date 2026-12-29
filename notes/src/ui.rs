@@ -1,6 +1,7 @@
 //! The Notes/Todo panel: two lists in one popup, notes above and todos below. `a` adds, `Enter`/`e`
 //! edits a note or marks a todo done, `d` deletes a note (todos use "mark done" instead of delete),
-//! `Space`/`Enter` on a todo marks it done and removes it, `q`/`Esc` closes.
+//! `Space`/`Enter` on a todo marks it done and removes it, `s` sends the todos to the workspace's
+//! agent, `q`/`Esc` closes.
 
 use std::time::Duration;
 
@@ -47,27 +48,39 @@ pub struct Panel {
     message: Option<(String, bool)>,
     /// Set after a mutation, so the caller knows to save; cleared once it has.
     dirty: bool,
+    /// Set by `s`, so the caller knows to send; the list itself is left as it is.
+    send_requested: bool,
     quit: bool,
 }
 
-/// Loads and saves the panel's notes; kept apart so `Panel`'s own methods stay pure and testable
-/// without a terminal or the disk.
+/// Shows the panel. Saving and sending come from the caller, so `Panel`'s own methods stay pure and
+/// testable without a terminal, the disk or herdr.
 pub fn run(
     notes: WorkspaceNotes,
     warning: Option<String>,
     mut save: impl FnMut(&WorkspaceNotes) -> Result<(), String>,
+    mut send: impl FnMut(&[Todo]) -> Result<(), String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut panel = Panel::new(notes);
     panel.message = warning.map(|w| (format!("{w}. Showing an empty list for this workspace."), true));
     let mut terminal = ratatui::init();
-    let result = panel.run(&mut terminal, &mut save);
+    let result = panel.run(&mut terminal, &mut save, &mut send);
     ratatui::restore();
     result
 }
 
 impl Panel {
     fn new(notes: WorkspaceNotes) -> Panel {
-        Panel { notes, section: Section::Notes, row: 0, mode: Mode::Normal, message: None, dirty: false, quit: false }
+        Panel {
+            notes,
+            section: Section::Notes,
+            row: 0,
+            mode: Mode::Normal,
+            message: None,
+            dirty: false,
+            send_requested: false,
+            quit: false,
+        }
     }
 
     // --- Pure state transitions, tested without a terminal -----------------------------------
@@ -114,6 +127,7 @@ impl Panel {
         &mut self,
         terminal: &mut DefaultTerminal,
         save: &mut impl FnMut(&WorkspaceNotes) -> Result<(), String>,
+        send: &mut impl FnMut(&[Todo]) -> Result<(), String>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         while !self.quit {
             terminal.draw(|f| self.draw(f))?;
@@ -128,6 +142,13 @@ impl Panel {
                 if let Err(e) = save(&self.notes) {
                     self.message = Some((e, true));
                 }
+            }
+            if self.send_requested {
+                self.send_requested = false;
+                self.message = Some(match send(&self.notes.todos) {
+                    Ok(()) => ("Sent to the agent.".into(), false),
+                    Err(e) => (e, true),
+                });
             }
         }
         Ok(())
@@ -181,6 +202,13 @@ impl Panel {
                 if let Some(id) = self.selected_note().map(|n| n.id) {
                     self.delete_note(id);
                     self.row = self.row.min(self.rows().saturating_sub(1));
+                }
+            }
+            KeyCode::Char('s') if self.section == Section::Todos => {
+                if self.notes.todos.is_empty() {
+                    self.message = Some(("No todos to send".into(), true));
+                } else {
+                    self.send_requested = true;
                 }
             }
             KeyCode::Enter | KeyCode::Char(' ') if self.section == Section::Todos => {
@@ -241,7 +269,7 @@ impl Panel {
                 None if self.section == Section::Notes => {
                     (" Tab switch list · ↑↓ ·  a add · ⏎/e edit · d delete · q close".into(), DIM)
                 }
-                None => (" Tab switch list · ↑↓ · a add · ⏎/Space mark done · q close".into(), DIM),
+                None => (" Tab switch list · ↑↓ · a add · ⏎/Space mark done · s send to agent · q close".into(), DIM),
             },
         };
         f.render_widget(
@@ -279,6 +307,8 @@ impl Panel {
 
 #[cfg(test)]
 mod tests {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
     use crate::model::{Note, Todo, WorkspaceNotes};
 
     #[test]
@@ -297,5 +327,20 @@ mod tests {
         panel.add_todo("write the test".into());
         assert_eq!(panel.notes.notes, vec![Note { id: 1, text: "remember the migration".into() }]);
         assert_eq!(panel.notes.todos, vec![Todo { id: 1, text: "write the test".into() }]);
+    }
+
+    #[test]
+    fn test_s_asks_to_send_only_from_a_non_empty_todo_list() {
+        let mut panel = super::Panel::new(WorkspaceNotes::default());
+        let press = |panel: &mut super::Panel, code| panel.key(KeyEvent::new(code, KeyModifiers::NONE));
+        press(&mut panel, KeyCode::Char('s'));
+        assert!(!panel.send_requested, "not from the notes list");
+        press(&mut panel, KeyCode::Tab);
+        press(&mut panel, KeyCode::Char('s'));
+        assert!(!panel.send_requested, "nothing to send");
+        panel.add_todo("write the test".into());
+        press(&mut panel, KeyCode::Char('s'));
+        assert!(panel.send_requested);
+        assert_eq!(panel.notes.todos.len(), 1);
     }
 }

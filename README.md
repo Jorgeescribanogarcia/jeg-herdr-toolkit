@@ -1,6 +1,6 @@
 # jeg-herdr-toolkit
 
-A [herdr](https://herdr.dev) plugin with eight pieces that live inside herdr:
+A [herdr](https://herdr.dev) plugin with nine pieces that live inside herdr:
 
 - **File viewer** in a herdr pane: a tree with Material Icon Theme icons and VS Code–style git
   status, plus a Markdown and code preview.
@@ -13,6 +13,8 @@ A [herdr](https://herdr.dev) plugin with eight pieces that live inside herdr:
   fixes herdr's saved paths.
 - **VS Code shortcut**: opens VS Code on the active pane's folder.
 - **Notes and todos**: a popup with a free-text notes list and a todo list, one per workspace.
+- **Autostart**: on Windows login, starts herdr and opens your agents (Claude Code, Codex, Antigravity)
+  in the folders and workspaces you configure.
 - **Settings panel** to change all of the above and the shortcuts, with keyboard or mouse.
 
 ## Requirements
@@ -53,6 +55,7 @@ A Cargo workspace:
 | `repair/` | Stale repo folder detection and repair (`herdr-repair`). |
 | `vscode/` | Opens VS Code on the active pane's folder (`herdr-vscode`). |
 | `notes/` | Per-workspace notes and todos (`herdr-notes`). |
+| `autostart/` | Launcher that runs on Windows login: starts herdr and the configured agents (`herdr-autostart`). |
 | `settings/` | Settings panel (`herdr-settings`). |
 
 ## Shortcuts
@@ -233,17 +236,50 @@ empty with no message, and if it exists but cannot be read the panel says so ins
 empty list silently.
 
 With the todo list selected, `s` sends it to the workspace's agent with `herdr agent prompt`: the todo
-header from the settings panel, if any, and one todo per line. With several agents in the workspace it
-goes to the focused one; with none, or none focused, nothing is sent and the panel says why. Sending
-leaves the list as it is.
+header from the settings panel (**Notes → Todo header**), if any, followed by one todo per line. With several agents in the workspace it
+goes to the focused one; with none, or none focused, nothing is sent and the panel says why. An empty
+todo list is not sent: the panel says "No todos to send". Sending leaves the list as it is.
+
+## Autostart
+
+Turns the Windows login into your working session: herdr opens, and each profile gets its workspace
+and starts its agent in the mode you chose. Profiles are set in **Settings → Autostart**, stored in
+`settings.toml`:
+
+- **Enabled**: on or off for the whole feature.
+- **Profiles**: add, edit or remove one. Each has a workspace label, a folder the agent opens in, an
+  agent (`claude`, `codex` or `agy`) and a mode:
+  - **new**: a fresh session;
+  - **resume last**: continues the last session (Claude `-c`, Codex `resume --last`);
+  - **open picker**: opens the session picker (Claude `-r`, Codex `resume`).
+
+  Antigravity has no confirmed resume or picker flag, so it always starts new.
+- **Remote control** and **Skip permissions** exist for Claude only. Remote control starts Claude with
+  `--remote-control`. Skip permissions adds `--dangerously-skip-permissions`, after a warning that
+  Claude Code's own flag gives it the same meaning: the agent runs without confirming anything. The
+  warning is asked once per session and is answered `y`/`Enter` to turn it on, `n`/`Esc` to leave it off.
+
+**What enabling does.** It writes `herdr-autostart.cmd` into the Windows Startup folder, which runs
+`herdr-autostart.exe` at login, and removes an old `herdr.lnk` shortcut if there is one. It also sets
+`resume_agents_on_restore = false` in herdr's `config.toml`, because autostart resumes the agents
+itself; herdr would otherwise resume them a second time. Disabling removes the Startup entry and sets
+`resume_agents_on_restore` back to `true`.
+
+**At login.** The launcher starts herdr, then for each profile finds or creates its workspace and starts
+its agent. If the agent's pane shows that it failed (for example, Claude's "No conversation found to
+resume"), autostart retries once with the session picker in the same pane. If that also fails, it
+sends a herdr notification for that profile and does not retry again; the profile is left for you to
+start by hand.
 
 ## Settings panel
 
-A popup with six sections: **Icons** (set and icon per state), **Colours**, **Viewer** (popup size,
-tree width, git-ignored files, refresh interval), **Shortcuts** (all eight actions) and
-**Marketplace** (check at startup, check interval, mark all updates by default, the explorer's default
-order, hide non-Windows plugins, hide installed ones) and **Notes** (the todo header sent above the list
-to an agent; `Enter` edits it, `⌫` clears it). Changes show in the sidebar at
+## Settings panel
+
+A popup with seven sections: **Icons** (set and icon per state), **Colours**, **Viewer** (popup size,
+tree width, git-ignored files, refresh interval), **Shortcuts** (all eight actions), **Marketplace**
+(check at startup, check interval, mark all updates by default, the explorer's default order, hide
+non-Windows plugins, hide installed ones), **Notes** (the todo header sent above the list to an agent;
+`Enter` edits it, `⌫` clears it) and **Autostart** (the on/off switch and the profiles, see above). Changes show in the sidebar at
 once; `u` goes back to what there was when the panel was opened.
 
 With the mouse: click a section; click an option to select it and click again to change it (right

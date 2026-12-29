@@ -3,6 +3,7 @@
 //! (`workspace list`/`pane list`/`agent start`, and its `{"error":{"code","message"}}` failure shape,
 //! the same one `market/src/herdr.rs::classify` already assumes).
 
+use std::path::PathBuf;
 use std::process::Command;
 
 use common::autostart::{Agent, Mode, Profile};
@@ -51,22 +52,37 @@ fn kind(agent: Agent) -> &'static str {
 pub fn run(herdr: &str, profiles: &[Profile]) -> Vec<ProfileResult> {
     let herdr = herdr.to_string();
     let call = move |args: &[&str]| call_herdr(&herdr, args);
-    run_with(&call, profiles)
+    let canonicalize = |p: &str| std::fs::canonicalize(p).ok();
+    run_with(&call, &canonicalize, profiles)
 }
 
-fn run_with(call: &dyn Fn(&[&str]) -> Result<Value, String>, profiles: &[Profile]) -> Vec<ProfileResult> {
+fn run_with(
+    call: &dyn Fn(&[&str]) -> Result<Value, String>,
+    canonicalize: &dyn Fn(&str) -> Option<PathBuf>,
+    profiles: &[Profile],
+) -> Vec<ProfileResult> {
     profiles
         .iter()
-        .map(|profile| match launch_profile(call, profile) {
+        .map(|profile| match launch_profile(call, canonicalize, profile) {
             Ok(()) => ProfileResult::Started { workspace: profile.workspace.clone() },
             Err(error) => ProfileResult::Failed { workspace: profile.workspace.clone(), error },
         })
         .collect()
 }
 
-fn launch_profile(call: &dyn Fn(&[&str]) -> Result<Value, String>, profile: &Profile) -> Result<(), String> {
-    let workspace_id = find_or_create_workspace(call, profile)?;
-    let pane_id = root_pane(call, &workspace_id)?;
+fn launch_profile(
+    call: &dyn Fn(&[&str]) -> Result<Value, String>,
+    canonicalize: &dyn Fn(&str) -> Option<PathBuf>,
+    profile: &Profile,
+) -> Result<(), String> {
+    let (workspace_id, existed) = find_or_create_workspace(call, profile)?;
+    let pane = root_pane(call, &workspace_id)?;
+    if existed {
+        // A relabelled or reused workspace must not silently run the agent in the wrong folder,
+        // especially with `skip_permissions`/`remote_control` granting it more trust than usual: a
+        // mismatch (or a folder that cannot even be resolved) fails the profile instead of guessing.
+        verify_folder_matches(pane.cwd.as_deref(), &profile.folder, canonicalize)?;
+    }
     let agent_name = format!("{}-agent", profile.workspace);
     let kind = kind(profile.agent);
     let extra = agent_start_args(profile);
@@ -78,7 +94,7 @@ fn launch_profile(call: &dyn Fn(&[&str]) -> Result<Value, String>, profile: &Pro
         "--kind",
         kind,
         "--pane",
-        &pane_id,
+        &pane.pane_id,
         // `agent start` waits on its own for the pane to reach its interactive shell prompt; no
         // separate `pane get`/`pane read` readiness poll is needed before calling it.
         "--timeout",
@@ -92,10 +108,11 @@ fn launch_profile(call: &dyn Fn(&[&str]) -> Result<Value, String>, profile: &Pro
 
 /// `herdr workspace list`'s `workspace` objects carry no pane id, so a matching label only gives the
 /// workspace id; a fresh one is created with `workspace create` when no profile's label is found.
+/// Returns whether the workspace already existed (reused) or was just created.
 fn find_or_create_workspace(
     call: &dyn Fn(&[&str]) -> Result<Value, String>,
     profile: &Profile,
-) -> Result<String, String> {
+) -> Result<(String, bool), String> {
     let list = call(&["workspace", "list"])?;
     let workspaces = list["result"]["workspaces"].as_array().ok_or("unreadable herdr reply: no workspace list")?;
     if let Some(id) = workspaces
@@ -103,25 +120,53 @@ fn find_or_create_workspace(
         .find(|w| w["label"].as_str() == Some(profile.workspace.as_str()))
         .and_then(|w| w["workspace_id"].as_str())
     {
-        return Ok(id.to_string());
+        return Ok((id.to_string(), true));
     }
     let created = call(&["workspace", "create", "--cwd", &profile.folder, "--label", &profile.workspace])?;
-    created["result"]["workspace"]["workspace_id"]
+    let id = created["result"]["workspace"]["workspace_id"]
         .as_str()
-        .map(String::from)
-        .ok_or_else(|| "unreadable herdr reply: workspace create gave no workspace_id".to_string())
+        .ok_or("unreadable herdr reply: workspace create gave no workspace_id")?;
+    Ok((id.to_string(), false))
 }
 
-/// A workspace's panes come only from `herdr pane list --workspace <id>` (never from `workspace list`
-/// or `workspace create`'s own output); the first pane is the root pane `agent start` runs in.
-fn root_pane(call: &dyn Fn(&[&str]) -> Result<Value, String>, workspace_id: &str) -> Result<String, String> {
+/// A workspace's root pane, from `herdr pane list --workspace <id>` (never from `workspace list` or
+/// `workspace create`'s own output, neither of which carries a pane).
+struct Pane {
+    pane_id: String,
+    /// The pane's current working directory, if herdr reports one; used to check an existing
+    /// workspace's folder against the profile's before reusing it.
+    cwd: Option<String>,
+}
+
+fn root_pane(call: &dyn Fn(&[&str]) -> Result<Value, String>, workspace_id: &str) -> Result<Pane, String> {
     let list = call(&["pane", "list", "--workspace", workspace_id])?;
     let panes = list["result"]["panes"].as_array().ok_or("unreadable herdr reply: no pane list")?;
-    panes
-        .first()
-        .and_then(|p| p["pane_id"].as_str())
-        .map(String::from)
-        .ok_or_else(|| format!("workspace {workspace_id} has no pane"))
+    let first = panes.first().ok_or_else(|| format!("workspace {workspace_id} has no pane"))?;
+    let pane_id = first["pane_id"].as_str().ok_or("unreadable herdr reply: pane has no pane_id")?.to_string();
+    let cwd = first["cwd"].as_str().map(String::from);
+    Ok(Pane { pane_id, cwd })
+}
+
+/// Fails rather than guesses: a missing `cwd`, a folder that cannot be resolved (canonicalized) on
+/// either side, or two folders that resolve to different paths, are all refused — reusing the
+/// workspace only when its pane's folder is confirmed to be the profile's folder.
+fn verify_folder_matches(
+    existing_cwd: Option<&str>,
+    folder: &str,
+    canonicalize: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Result<(), String> {
+    let cwd = existing_cwd.ok_or("the existing workspace's pane reports no folder to check")?;
+    let canon_cwd =
+        canonicalize(cwd).ok_or_else(|| format!("cannot resolve the existing workspace's folder “{cwd}”"))?;
+    let canon_folder = canonicalize(folder).ok_or_else(|| format!("cannot resolve the profile's folder “{folder}”"))?;
+    if canon_cwd != canon_folder {
+        return Err(format!(
+            "the existing workspace's folder “{}” does not match the profile's folder “{}”",
+            canon_cwd.display(),
+            canon_folder.display()
+        ));
+    }
+    Ok(())
 }
 
 /// herdr's reply, parsed as JSON; a non-zero exit reports `error.message` from whichever of
@@ -218,7 +263,13 @@ mod tests {
         {"workspace_id":"w9","label":"dev"}
     }}"#;
     const PANE_LIST: &str = r#"{"id":"cli:pane:list","result":{"type":"pane_list","panes":[
-        {"pane_id":"w5:p2","workspace_id":"w5","tab_id":"w5:t2","agent":null,"agent_status":"idle","focused":false}
+        {"pane_id":"w5:p2","workspace_id":"w5","tab_id":"w5:t2","cwd":"C:/work","agent":null,"agent_status":"idle","focused":false}
+    ]}}"#;
+    const PANE_LIST_W9: &str = r#"{"id":"cli:pane:list","result":{"type":"pane_list","panes":[
+        {"pane_id":"w9:p1","workspace_id":"w9","tab_id":"w9:t1","cwd":"C:/web","agent":null,"agent_status":"idle","focused":false}
+    ]}}"#;
+    const PANE_LIST_WRONG_FOLDER: &str = r#"{"id":"cli:pane:list","result":{"type":"pane_list","panes":[
+        {"pane_id":"w5:p2","workspace_id":"w5","tab_id":"w5:t2","cwd":"C:/other-project","agent":null,"agent_status":"idle","focused":false}
     ]}}"#;
     const AGENT_START_OK: &str = r#"{"id":"cli:agent:start","result":{"type":"ok"}}"#;
     const PANE_NOT_FOUND: &str =
@@ -226,6 +277,13 @@ mod tests {
 
     fn ok(json: &str) -> Result<Value, String> {
         serde_json::from_str(json).map_err(|e| e.to_string())
+    }
+
+    /// No real filesystem touched: a path "canonicalizes" to itself, so the existing fixtures (whose
+    /// `cwd` strings do not exist on disk) still compare the way a real canonicalize would for paths
+    /// that do exist and already match exactly.
+    fn identity(p: &str) -> Option<PathBuf> {
+        Some(PathBuf::from(p))
     }
 
     #[test]
@@ -239,7 +297,7 @@ mod tests {
             }
         };
 
-        let results = run_with(&call, &[profile(Agent::Claude, Mode::New)]);
+        let results = run_with(&call, &identity, &[profile(Agent::Claude, Mode::New)]);
 
         assert_eq!(results, vec![ProfileResult::Started { workspace: "dev".into() }]);
     }
@@ -256,7 +314,7 @@ mod tests {
             }
         };
 
-        let results = run_with(&call, &[profile(Agent::Claude, Mode::New)]);
+        let results = run_with(&call, &identity, &[profile(Agent::Claude, Mode::New)]);
 
         assert_eq!(results, vec![ProfileResult::Started { workspace: "dev".into() }]);
     }
@@ -271,7 +329,7 @@ mod tests {
             }
         };
 
-        let results = run_with(&call, &[profile(Agent::Claude, Mode::New)]);
+        let results = run_with(&call, &identity, &[profile(Agent::Claude, Mode::New)]);
 
         assert_eq!(
             results,
@@ -298,7 +356,7 @@ mod tests {
                     Err("pane not found".to_string())
                 }
                 ["workspace", "create", "--cwd", "C:/web", "--label", "web"] => ok(WORKSPACE_CREATED),
-                ["pane", "list", "--workspace", "w9"] => ok(PANE_LIST),
+                ["pane", "list", "--workspace", "w9"] => ok(PANE_LIST_W9),
                 ["agent", "start", ..] => ok(AGENT_START_OK),
                 other => panic!("unexpected herdr call: {other:?}"),
             }
@@ -307,7 +365,7 @@ mod tests {
         web.workspace = "web".into();
         web.folder = "C:/web".into();
 
-        let results = run_with(&call, &[profile(Agent::Claude, Mode::New), web]);
+        let results = run_with(&call, &identity, &[profile(Agent::Claude, Mode::New), web]);
 
         assert_eq!(
             results,
@@ -316,5 +374,62 @@ mod tests {
                 ProfileResult::Started { workspace: "web".into() },
             ]
         );
+    }
+
+    #[test]
+    fn test_run_fails_when_an_existing_workspaces_folder_does_not_match_the_profile() {
+        let call = |args: &[&str]| -> Result<Value, String> {
+            match args {
+                ["workspace", "list"] => ok(WORKSPACE_LIST_WITH_DEV),
+                ["pane", "list", "--workspace", "w5"] => ok(PANE_LIST_WRONG_FOLDER),
+                // `agent start` must never be reached: a mismatch fails before it.
+                other => panic!("unexpected herdr call: {other:?}"),
+            }
+        };
+
+        let results = run_with(&call, &identity, &[profile(Agent::Claude, Mode::New)]);
+
+        assert_eq!(
+            results,
+            vec![ProfileResult::Failed {
+                workspace: "dev".into(),
+                error: "the existing workspace's folder “C:/other-project” does not match the profile's \
+                        folder “C:/work”"
+                    .into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn test_run_does_not_check_the_folder_of_a_workspace_it_just_created() {
+        // A freshly created workspace was created with `--cwd <folder>`, so there is nothing to
+        // mismatch; `identity` here would pass anyway, but the point is `verify_folder_matches` is
+        // never even called for it (a stub pane list without `cwd` would otherwise fail it).
+        const PANE_LIST_NO_CWD: &str = r#"{"result":{"panes":[{"pane_id":"w9:p1"}]}}"#;
+        let call = |args: &[&str]| -> Result<Value, String> {
+            match args {
+                ["workspace", "list"] => ok(WORKSPACE_LIST_EMPTY),
+                ["workspace", "create", "--cwd", "C:/work", "--label", "dev"] => ok(WORKSPACE_CREATED),
+                ["pane", "list", "--workspace", "w9"] => ok(PANE_LIST_NO_CWD),
+                ["agent", "start", ..] => ok(AGENT_START_OK),
+                other => panic!("unexpected herdr call: {other:?}"),
+            }
+        };
+
+        let results = run_with(&call, &identity, &[profile(Agent::Claude, Mode::New)]);
+
+        assert_eq!(results, vec![ProfileResult::Started { workspace: "dev".into() }]);
+    }
+
+    #[test]
+    fn test_verify_folder_matches_rejects_a_missing_cwd_or_an_unresolvable_folder() {
+        assert!(verify_folder_matches(None, "C:/work", &identity).is_err());
+        let never = |_: &str| None;
+        assert!(verify_folder_matches(Some("C:/work"), "C:/work", &never).is_err());
+    }
+
+    #[test]
+    fn test_verify_folder_matches_accepts_the_same_resolved_folder() {
+        assert!(verify_folder_matches(Some("C:/work"), "C:/work", &identity).is_ok());
     }
 }

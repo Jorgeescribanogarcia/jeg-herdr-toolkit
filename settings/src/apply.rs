@@ -55,7 +55,11 @@ pub fn save_and_reload(env: &Env, previous: &Settings, settings: &Settings) -> R
     let result = (|| {
         if let Some(enabling) = autostart_transition {
             let dir = startup::startup_dir();
-            let outcome = if enabling { startup::enable(&dir, &env.autostart_exe) } else { startup::disable(&dir) };
+            let outcome = if enabling {
+                startup::enable(&dir, &env.autostart_exe, &env.settings_dir)
+            } else {
+                startup::disable(&dir)
+            };
             outcome.map_err(|e| format!("could not update the Windows Startup entry: {e}"))?;
         }
         settings.save(&env.settings_dir).map_err(|e| format!("could not save settings.toml: {e}"))?;

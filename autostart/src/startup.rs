@@ -25,12 +25,19 @@ pub fn startup_dir() -> PathBuf {
         .join("Startup")
 }
 
-/// Removes the old `herdr.lnk` shortcut if it is still there, and writes a `.cmd` launcher that quotes
-/// and runs `autostart_exe`.
-pub fn enable(dir: &Path, autostart_exe: &Path) -> io::Result<()> {
+/// Removes the old `herdr.lnk` shortcut if it is still there, and writes a `.cmd` launcher that sets
+/// `HERDR_PLUGIN_CONFIG_DIR` (so `herdr-autostart`, started by Windows before herdr itself is running,
+/// still knows where `settings.toml` is — the same directory this process read it from, since this
+/// function only ever runs from a process herdr already launched with that env var set) and then
+/// quotes and runs `autostart_exe`.
+pub fn enable(dir: &Path, autostart_exe: &Path, config_dir: &Path) -> io::Result<()> {
     remove_if_exists(&dir.join(OLD_SHORTCUT_NAME))?;
-    let line = format!("\"{}\"\r\n", autostart_exe.display());
-    write_atomic(&dir.join(CMD_NAME), line.as_bytes())
+    let content = format!(
+        "@echo off\r\nset HERDR_PLUGIN_CONFIG_DIR={}\r\n\"{}\"\r\n",
+        config_dir.display(),
+        autostart_exe.display()
+    );
+    write_atomic(&dir.join(CMD_NAME), content.as_bytes())
 }
 
 /// Removes the `.cmd` launcher if present.
@@ -58,12 +65,19 @@ mod tests {
         let dir = temp_dir("enable");
         fs::write(dir.join(OLD_SHORTCUT_NAME), b"old shortcut").unwrap();
         let exe = Path::new(r"C:\herdr\herdr-autostart.exe");
+        let config_dir = Path::new(r"C:\Users\jorge\AppData\Roaming\herdr\plugins\jeg-herdr-toolkit");
 
-        enable(&dir, exe).unwrap();
+        enable(&dir, exe, config_dir).unwrap();
 
         assert!(!dir.join(OLD_SHORTCUT_NAME).exists());
         let content = fs::read_to_string(dir.join(CMD_NAME)).unwrap();
         assert!(content.contains(r#""C:\herdr\herdr-autostart.exe""#), "{content}");
+        assert!(
+            content.contains(
+                r"set HERDR_PLUGIN_CONFIG_DIR=C:\Users\jorge\AppData\Roaming\herdr\plugins\jeg-herdr-toolkit"
+            ),
+            "{content}"
+        );
     }
 
     #[test]

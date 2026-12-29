@@ -23,17 +23,37 @@ fn herdr_bin() -> String {
     env::var("HERDR_BIN_PATH").unwrap_or_else(|_| "herdr".into())
 }
 
-/// Where `settings.toml` is. herdr is not running yet when this launches (that is the point), so,
-/// unlike this plugin's other binaries, `HERDR_PLUGIN_CONFIG_DIR` is not set by a parent herdr process;
-/// it is still read (same env var, same fallback as `market/src/main.rs`) since nothing else in this
-/// plugin names its own config folder any other way.
-fn settings_dir() -> PathBuf {
-    env::var_os("HERDR_PLUGIN_CONFIG_DIR").map(PathBuf::from).unwrap_or_default()
+/// Where `settings.toml` is. herdr is not running yet when this launches (that is the point), so
+/// nothing herdr-controlled sets `HERDR_PLUGIN_CONFIG_DIR` for this process the way it does for this
+/// plugin's other binaries. Instead, `startup::enable` bakes it into the Startup `.cmd` itself (as a
+/// `set HERDR_PLUGIN_CONFIG_DIR=...` line, from the directory the settings panel read it from when
+/// autostart was turned on), so by the time this runs, the env var is already set and absolute. If it
+/// is not (a stale `.cmd` written before that fix, or the exe run by hand), that is refused loudly
+/// instead of silently loading `settings.toml` from some unrelated current directory.
+fn settings_dir() -> Result<PathBuf, String> {
+    resolve_config_dir(env::var_os("HERDR_PLUGIN_CONFIG_DIR").map(PathBuf::from))
+}
+
+/// Pure: whether `raw` is usable as the plugin's config directory.
+fn resolve_config_dir(raw: Option<PathBuf>) -> Result<PathBuf, String> {
+    match raw {
+        Some(dir) if !dir.as_os_str().is_empty() && dir.is_absolute() => Ok(dir),
+        _ => Err("HERDR_PLUGIN_CONFIG_DIR is missing or not an absolute path: the Startup .cmd is supposed \
+             to set it before running this executable"
+            .to_string()),
+    }
 }
 
 fn main() -> ExitCode {
     let herdr = herdr_bin();
-    let (settings, warning) = Settings::load(&settings_dir());
+    let config_dir = match settings_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("herdr-autostart: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (settings, warning) = Settings::load(&config_dir);
     if let Some(warning) = warning {
         eprintln!("herdr-autostart: {warning}");
     }
@@ -121,5 +141,20 @@ mod tests {
     fn test_poll_outcome_times_out_once_elapsed_reaches_the_limit() {
         assert_eq!(poll_outcome(false, Duration::from_secs(30), Duration::from_secs(30)), PollOutcome::TimedOut);
         assert_eq!(poll_outcome(false, Duration::from_secs(45), Duration::from_secs(30)), PollOutcome::TimedOut);
+    }
+
+    #[test]
+    fn test_resolve_config_dir_accepts_an_absolute_path() {
+        assert_eq!(
+            resolve_config_dir(Some(PathBuf::from(r"C:\herdr\plugins\jeg"))).unwrap(),
+            PathBuf::from(r"C:\herdr\plugins\jeg")
+        );
+    }
+
+    #[test]
+    fn test_resolve_config_dir_rejects_missing_empty_or_relative() {
+        assert!(resolve_config_dir(None).is_err());
+        assert!(resolve_config_dir(Some(PathBuf::new())).is_err());
+        assert!(resolve_config_dir(Some(PathBuf::from("relative/path"))).is_err());
     }
 }
